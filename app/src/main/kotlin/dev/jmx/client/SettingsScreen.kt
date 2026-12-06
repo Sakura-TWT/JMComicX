@@ -57,7 +57,7 @@ import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.basic.Check
 import top.yukonga.miuix.kmp.preference.ArrowPreference
 import top.yukonga.miuix.kmp.preference.SwitchPreference
-import top.yukonga.miuix.kmp.preference.WindowDropdownPreference
+import top.yukonga.miuix.kmp.glass.GlassDropdownPreference
 import top.yukonga.miuix.kmp.blur.LayerBackdrop
 import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.theme.MiuixTheme
@@ -78,7 +78,6 @@ internal fun SettingsScreen(
     onCheckForUpdates: () -> Unit,
     onImageHostChanged: () -> Unit,
     onContentLanguageChanged: () -> Unit,
-    onTopBarBlurStyleChanged: (TopBarBlurStyle) -> Unit,
     onLiquidGlassNavBarChanged: (Boolean) -> Unit,
     onFloatingNavBarStyleChanged: (FloatingNavBarStyle) -> Unit,
     comicUpdateSummary: String = "",
@@ -96,7 +95,6 @@ internal fun SettingsScreen(
     var cacheSize by remember { mutableStateOf<Long?>(null) }
     var cacheRefreshKey by remember { mutableIntStateOf(0) }
     var contentLanguage by remember(repository) { mutableStateOf(repository.contentLanguage()) }
-    var topBarBlurStyle by remember(repository) { mutableStateOf(repository.topBarBlurStyle()) }
     var liquidGlassNavBar by remember(repository) { mutableStateOf(repository.liquidGlassNavBarEnabled()) }
     var floatingNavBarStyle by remember(repository) { mutableStateOf(repository.floatingNavBarStyle()) }
     val coroutineScope = rememberCoroutineScope()
@@ -120,7 +118,8 @@ internal fun SettingsScreen(
             Column {
                 SmallTitle(text = "显示")
                 Card(modifier = Modifier.padding(horizontal = 12.dp)) {
-                    WindowDropdownPreference(
+                    GlassDropdownPreference(
+                        backdrop = backdrop,
                         title = "主题模式",
                         summary = themeMode.summary,
                         items = AppThemeMode.entries.map(AppThemeMode::label),
@@ -129,7 +128,8 @@ internal fun SettingsScreen(
                             AppThemeMode.entries.getOrNull(index)?.let(onThemeModeChanged)
                         },
                     )
-                    WindowDropdownPreference(
+                    GlassDropdownPreference(
+                        backdrop = backdrop,
                         title = "内容语言",
                         summary = if (contentLanguage == CONTENT_LANGUAGE_TRADITIONAL) {
                             "繁體中文 · 标题、简介与标签显示为繁体"
@@ -149,22 +149,9 @@ internal fun SettingsScreen(
                             }
                         },
                     )
-                    WindowDropdownPreference(
-                        title = "顶栏模糊样式",
-                        summary = "滚动内容在顶栏后的显示效果：${topBarBlurStyle.label()}",
-                        items = TopBarBlurStyle.entries.map(TopBarBlurStyle::label),
-                        selectedIndex = TopBarBlurStyle.entries.indexOf(topBarBlurStyle),
-                        onSelectedIndexChange = { index ->
-                            TopBarBlurStyle.entries.getOrNull(index)?.let { style ->
-                                repository.setTopBarBlurStyle(style)
-                                topBarBlurStyle = style
-                                onTopBarBlurStyleChanged(style)
-                            }
-                        },
-                    )
                     SwitchPreference(
                         title = "悬浮底栏",
-                        summary = "底部导航切换为悬浮样式，可选择默认磨砂或 iOS 液态玻璃，需要设备支持",
+                        summary = "底部导航切换为悬浮样式，可选择 MIUIX 磨砂、iOS 液态玻璃或 OS4 玻璃，需要设备支持",
                         checked = liquidGlassNavBar,
                         onCheckedChange = { enabled ->
                             repository.setLiquidGlassNavBarEnabled(enabled)
@@ -173,7 +160,8 @@ internal fun SettingsScreen(
                         },
                     )
                     AnimatedVisibility(visible = liquidGlassNavBar) {
-                        WindowDropdownPreference(
+                        GlassDropdownPreference(
+                            backdrop = backdrop,
                             title = "悬浮底栏样式",
                             summary = "当前：${floatingNavBarStyle.label()}",
                             items = FloatingNavBarStyle.entries.map(FloatingNavBarStyle::label),

@@ -120,12 +120,18 @@ class ChapterApi(
     }
 }
 
+/**
+ * 与 [dev.jmx.client.core.api] 的 pageArrList 同一约定：`page_arr` 存在但为空数组时
+ * 继续尝试 `images`，不能把空数组当有效结果短路掉（字段迁移期两者并存）。
+ */
 private fun com.google.gson.JsonObject.pageArrOrEmpty(): List<String> {
-    val direct = get("page_arr") ?: get("images") ?: return emptyList()
-    return when {
-        direct.isJsonArray -> direct.asJsonArray.mapNotNull {
+    for (name in arrayOf("page_arr", "images")) {
+        val direct = get(name) ?: continue
+        if (!direct.isJsonArray) continue
+        val list = direct.asJsonArray.mapNotNull {
             it.takeIf { el -> el.isJsonPrimitive }?.asString
-        }
-        else -> emptyList()
+        }.filter { it.isNotBlank() }
+        if (list.isNotEmpty()) return list
     }
+    return emptyList()
 }

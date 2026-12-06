@@ -70,6 +70,24 @@ class ChapterTemplateParser(
         val configObject = extractObject(html, "config", diagnostics).unwrapOrReturn { return it }
         val images = resultObject.imageNamesOrEmpty()
         if (images.isEmpty()) {
+            // 服务端对不存在的章节也会返回一份模板齐全的页面，唯独 result.images 是空的。
+            // 其余字段都在而只有图片列表为空时，这是"线路没给图"，不是模板结构变了——
+            // 按可行动的提示报错，而不是把用户引向响应结构问题（issue #29）。
+            // 用 Api(200) 而非 Schema：结构是完整的，只是服务端没给内容。
+            val structureIntact = configObject.hasString("imghost") &&
+                configObject.hasString("jmid") &&
+                findAssignedInt(html, "aid") != null &&
+                findAssignedInt(html, "scramble_id") != null
+            if (structureIntact) {
+                return JmxResult.Failure(
+                    JmxError.Api(
+                        code = 200,
+                        message = "线路未返回章节图片：章节可能已下架或线路繁忙，请重试或切换线路" +
+                            diagnostics.messageSuffix(),
+                        retryable = true
+                    )
+                )
+            }
             return schemaFailure("章节模板缺少图片列表", "result.images", diagnostics)
         }
         val imageHost = configObject.requiredString("imghost", diagnostics).unwrapOrReturn { return it }

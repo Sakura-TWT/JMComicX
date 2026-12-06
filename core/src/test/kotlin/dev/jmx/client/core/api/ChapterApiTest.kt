@@ -92,6 +92,54 @@ class ChapterApiTest {
         assertEquals("/chapter?id=9001", recorded.path)
     }
 
+    @Test
+    fun detailFallsBackToImagesWhenPageArrIsEmptyArray() {
+        // 字段迁移期服务端会同时给出 page_arr（空数组）与 images（完整列表）：
+        // 按字段名 Elvis 短路会把空 page_arr 当有效结果，丢掉 images（issue #29）。
+        val ts = 1700566805L
+        val plain = """
+            {
+              "id":"9001",
+              "name":"ch-1",
+              "series_id":"8001",
+              "scramble_id":220980,
+              "page_arr":[],
+              "images":["00001.webp","00002.webp","00003.webp"]
+            }
+        """.trimIndent()
+        server.enqueue(encryptedJson(ts, plain))
+        val api = createApi(ts)
+
+        val result = kotlinx.coroutines.runBlocking { api.detail("JM9001") }
+
+        assertTrue(result is JmxResult.Success)
+        val photo = (result as JmxResult.Success).value
+        assertEquals(listOf("00001.webp", "00002.webp", "00003.webp"), photo.pageArr)
+    }
+
+    @Test
+    fun detailKeepsPhotoWhenNameMissingButImagesPresent() {
+        // name 缺失 + page_arr 空数组 + images 有值：空数组不能当"无数据"误判成 404。
+        val ts = 1700566805L
+        val plain = """
+            {
+              "id":"9001",
+              "series_id":"8001",
+              "scramble_id":220980,
+              "page_arr":[],
+              "images":["00001.webp"]
+            }
+        """.trimIndent()
+        server.enqueue(encryptedJson(ts, plain))
+        val api = createApi(ts)
+
+        val result = kotlinx.coroutines.runBlocking { api.detail("JM9001") }
+
+        assertTrue(result is JmxResult.Success)
+        val photo = (result as JmxResult.Success).value
+        assertEquals(listOf("00001.webp"), photo.pageArr)
+    }
+
     private fun createApi(ts: Long): ChapterApi {
         val tokenProvider = ApiTokenProvider(
             clock = object : ApiClock {

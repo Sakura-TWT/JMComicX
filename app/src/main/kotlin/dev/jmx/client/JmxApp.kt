@@ -7,17 +7,11 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.core.updateTransition
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.consumeWindowInsets
@@ -27,8 +21,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.text.input.clearText
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -40,7 +38,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -61,6 +58,8 @@ import dev.jmx.client.effect.FloatingNavBarStyle
 import dev.jmx.client.effect.TopBarBlurStyle
 import dev.jmx.client.effect.rememberBarBackdrop
 import dev.jmx.client.effect.BlurredFloatingNavigationBar
+import dev.jmx.client.effect.Os4GlassNavigationBar
+import dev.jmx.client.effect.glass.JmxGlassSearchOverlay
 import dev.jmx.client.effect.liquid.IosLiquidGlassNavigationBar
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -74,6 +73,8 @@ import top.yukonga.miuix.kmp.basic.NavigationRailValue
 import top.yukonga.miuix.kmp.basic.rememberNavigationRailState
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.IconButton
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
 import top.yukonga.miuix.kmp.basic.Scaffold
 import top.yukonga.miuix.kmp.utils.springAnimateToPage
 import top.yukonga.miuix.kmp.basic.SmallTopAppBar
@@ -87,7 +88,24 @@ import top.yukonga.miuix.kmp.icon.extended.Back
 import top.yukonga.miuix.kmp.icon.extended.Home
 import top.yukonga.miuix.kmp.icon.extended.Settings
 import top.yukonga.miuix.kmp.icon.extended.Notes
+import top.yukonga.miuix.kmp.icon.glass.Contacts
+import top.yukonga.miuix.kmp.icon.glass.HomeOutline
+import top.yukonga.miuix.kmp.icon.glass.NotesOutline
+import top.yukonga.miuix.kmp.icon.glass.Search
+import dev.jmx.client.effect.glass.JmxGlassTopBar
+import top.yukonga.miuix.kmp.glass.GlassIconDropdownMenu
+import top.yukonga.miuix.kmp.glass.GlassTopAppBarDefaults
+import top.yukonga.miuix.kmp.glass.glassPopupAnchor
+import top.yukonga.miuix.kmp.glass.glassPopupAnchorContent
+import top.yukonga.miuix.kmp.glass.rememberGlassPopupAnchor
+import top.yukonga.miuix.kmp.basic.DropdownEntry
+import top.yukonga.miuix.kmp.basic.DropdownItem
+import top.yukonga.miuix.kmp.icon.extended.MoreCircle
+import top.yukonga.miuix.kmp.glass.GlassIconButton
+import top.yukonga.miuix.kmp.glass.GlassNavigationBarDefaults
+import top.yukonga.miuix.kmp.glass.GlassNavigationItem
 import top.yukonga.miuix.kmp.icon.basic.Search
+import top.yukonga.miuix.kmp.material.GlassShadows
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 @Composable
@@ -97,14 +115,17 @@ internal fun JmxApp(
 ) {
     val tabs = remember {
         listOf(
-            JmxTab("首页", MiuixIcons.Home),
-            JmxTab("书架", MiuixIcons.Notes),
-            JmxTab("我的", MiuixIcons.Contacts),
+            JmxTab("首页", MiuixIcons.Home, MiuixIcons.Glass.HomeOutline),
+            JmxTab("书架", MiuixIcons.Notes, MiuixIcons.Glass.NotesOutline),
+            JmxTab("我的", MiuixIcons.Contacts, MiuixIcons.Glass.Contacts),
         )
     }
     val mainPagerState = rememberJmxMainPagerState(tabs.size)
     val liquidNavigationItems = remember(tabs) {
         tabs.map { NavigationItem(it.label, it.icon) }
+    }
+    val os4NavigationItems = remember(tabs) {
+        tabs.map { GlassNavigationItem(icon = it.glassIcon, label = it.label, contentDescription = it.label) }
     }
     val routeStack = remember { navBackStackOf(JmxRoute.MAIN) }
 
@@ -251,13 +272,11 @@ internal fun JmxApp(
     // 从分组序列页点了某个分组：书架重建后由它把分页落到那一格，消费完立刻清空。
     var pendingBookshelfGroupId by remember { mutableStateOf<String?>(null) }
     var searchExpanded by rememberSaveable { mutableStateOf(false) }
-    var pendingSearchQuery by rememberSaveable { mutableStateOf<String?>(null) }
+    // 搜索输入框状态提到这里：覆盖层展开/关闭不丢内容；详情页点标签/作者跳转搜索时
+    // 也是直接往这里预填关键词。结果网格状态同步外置，覆盖层要靠它驱动顶部的渐进模糊。
+    val searchQueryState = rememberTextFieldState()
+    val searchGridState = rememberLazyGridState()
     val activeTab = mainPagerState.selectedPage.coerceIn(0, tabs.lastIndex)
-    val searchTransition = updateTransition(searchExpanded && activeTab == 0, label = "HomeSearchTransition")
-    val searchTransitionProgress by searchTransition.animateFloat(
-        transitionSpec = { tween(240, easing = FastOutSlowInEasing) },
-        label = "HomeSearchProgress",
-    ) { visible -> if (visible) 1f else 0f }
 
     fun requestLogin() {
         loginFailure = null
@@ -430,6 +449,10 @@ internal fun JmxApp(
                         JmxRoute.MAIN -> {
                             val navigationBackdrop = rememberBarBackdrop()
                             val showNavigationRail = useNavigationRail()
+                            // OS4 玻璃底栏把搜索收进尾部玻璃钮（对齐 VNDB）：顶栏不再放搜索图标。
+                            // 宽屏侧边栏形态没有底栏，搜索入口留在首页顶栏。
+                            val searchInBottomBar = liquidGlassNavBar &&
+                                floatingNavBarStyle == FloatingNavBarStyle.OS4 && !showNavigationRail
                             val railState = rememberNavigationRailState(NavigationRailValue.Collapsed)
                             Row(Modifier.fillMaxSize()) {
                             if (showNavigationRail) {
@@ -466,29 +489,57 @@ internal fun JmxApp(
                             bottomBar = {
                                 if (!showNavigationRail) {
                                 if (liquidGlassNavBar) {
-                                    if (floatingNavBarStyle == FloatingNavBarStyle.IOS_LIKE) {
-                                        IosLiquidGlassNavigationBar(
-                                            items = liquidNavigationItems,
-                                            selectedIndex = mainPagerState.selectedPage,
-                                            onItemClick = { index ->
-                                                searchExpanded = false
-                                                mainPagerState.animateToPage(index)
-                                            },
-                                            backdrop = navigationBackdrop,
-                                            isBlurActive = navigationBackdrop != null,
-                                        )
-                                    } else {
-                                        BlurredFloatingNavigationBar(backdrop = navigationBackdrop) {
-                                            tabs.forEachIndexed { index, tab ->
-                                                FloatingNavigationBarItem(
-                                                    selected = mainPagerState.selectedPage == index,
-                                                    onClick = {
-                                                        searchExpanded = false
-                                                        mainPagerState.animateToPage(index)
-                                                    },
-                                                    icon = tab.icon,
-                                                    label = tab.label,
-                                                )
+                                    when (floatingNavBarStyle) {
+                                        FloatingNavBarStyle.IOS_LIKE -> {
+                                            IosLiquidGlassNavigationBar(
+                                                items = liquidNavigationItems,
+                                                selectedIndex = mainPagerState.selectedPage,
+                                                onItemClick = { index ->
+                                                    searchExpanded = false
+                                                    mainPagerState.animateToPage(index)
+                                                },
+                                                backdrop = navigationBackdrop,
+                                                isBlurActive = navigationBackdrop != null,
+                                            )
+                                        }
+                                        FloatingNavBarStyle.OS4 -> {
+                                            Os4GlassNavigationBar(
+                                                items = os4NavigationItems,
+                                                selectedIndex = mainPagerState.selectedPage,
+                                                backdrop = navigationBackdrop,
+                                                onSelect = { index ->
+                                                    searchExpanded = false
+                                                    mainPagerState.animateToPage(index)
+                                                },
+                                                trailingAction = {
+                                                    GlassIconButton(
+                                                        onClick = { searchExpanded = true },
+                                                        backdrop = navigationBackdrop,
+                                                        size = GlassNavigationBarDefaults.Height,
+                                                        shadow = GlassShadows.Float,
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = MiuixIcons.Glass.Search,
+                                                            contentDescription = "搜索",
+                                                            tint = MiuixTheme.colorScheme.onSurface,
+                                                        )
+                                                    }
+                                                },
+                                            )
+                                        }
+                                        FloatingNavBarStyle.DEFAULT -> {
+                                            BlurredFloatingNavigationBar(backdrop = navigationBackdrop) {
+                                                tabs.forEachIndexed { index, tab ->
+                                                    FloatingNavigationBarItem(
+                                                        selected = mainPagerState.selectedPage == index,
+                                                        onClick = {
+                                                            searchExpanded = false
+                                                            mainPagerState.animateToPage(index)
+                                                        },
+                                                        icon = tab.icon,
+                                                        label = tab.label,
+                                                    )
+                                                }
                                             }
                                         }
                                     }
@@ -547,62 +598,67 @@ internal fun JmxApp(
                                 when (tab) {
                                     0 -> {
                                         val pageBackdrop = rememberBarBackdrop()
+                                        val homeMenuAnchor = rememberGlassPopupAnchor()
+                                        var homeMenuShow by remember { mutableStateOf(false) }
+                                        val scrollBehavior = MiuixScrollBehavior()
+                                        Box(modifier = Modifier.fillMaxSize()) {
                                         Scaffold(
-                                        modifier = Modifier.fillMaxSize(),
+                                        modifier = Modifier.fillMaxSize().nestedScroll(scrollBehavior.nestedScrollConnection),
                                         containerColor = Color.Transparent,
                                         topBar = {
-                                            BlurredBar(
-                                                backdrop = pageBackdrop,
-                                                style = topBarBlurStyle,
-                                            ) {
-                                                androidx.compose.foundation.layout.Column {
-                                                SmallTopAppBar(
+                                            JmxGlassTopBar(
+                                                    scrollBehavior = scrollBehavior,
                                                     title = "JMComicX",
-                                                    color = if (pageBackdrop != null) Color.Transparent else MiuixTheme.colorScheme.surface,
-                                                    modifier = Modifier.graphicsLayer {
-                                                        alpha = 1f - searchTransitionProgress
-                                                    },
+                                                    backdrop = pageBackdrop,
                                                     actions = {
-                                                        IconButton(enabled = !searchExpanded && searchTransitionProgress == 0f && detailRequest == null && readerRequest == null, onClick = {
-                                                            pendingSearchQuery = null
-                                                            searchExpanded = true
-                                                        }) {
+                                                        val topActionsEnabled = detailRequest == null && readerRequest == null
+                                                        if (!searchInBottomBar) {
+                                                            GlassIconButton(
+                                                                onClick = { if (topActionsEnabled) searchExpanded = true },
+                                                                surfaceAlpha = if (topActionsEnabled) 1f else 0.38f,
+                                                            ) {
+                                                                Icon(
+                                                                    imageVector = MiuixIcons.Basic.Search,
+                                                                    contentDescription = "搜索",
+                                                                    tint = MiuixTheme.colorScheme.onSurface,
+                                                                )
+                                                            }
+                                                        }
+                                                        GlassIconButton(
+                                                            onClick = { if (topActionsEnabled) homeMenuShow = !homeMenuShow },
+                                                            surfaceAlpha = if (topActionsEnabled) 1f else 0.38f,
+                                                            modifier = Modifier.glassPopupAnchor(
+                                                                anchor = homeMenuAnchor,
+                                                                cornerRadius = GlassTopAppBarDefaults.ButtonSize / 2,
+                                                                floating = true,
+                                                            ),
+                                                        ) {
                                                             Icon(
-                                                                imageVector = MiuixIcons.Basic.Search,
-                                                                contentDescription = "搜索",
-                                                                tint = MiuixTheme.colorScheme.onBackground,
+                                                                imageVector = MiuixIcons.MoreCircle,
+                                                                contentDescription = "发现",
+                                                                tint = MiuixTheme.colorScheme.onSurface,
+                                                                modifier = Modifier.size(20.dp).glassPopupAnchorContent(homeMenuAnchor),
                                                             )
                                                         }
-                                                        HomeDiscoveryMenu(
-                                                            onWeekly = { navigateAccount(JmxRoute.WEEKLY) },
-                                                            onRanking = { navigateAccount(JmxRoute.RANKING) },
-                                                            enabled = !searchExpanded && searchTransitionProgress == 0f,
+                                                    },
+                                                    bottomContent = {
+                                                        val homeCategoryTitles = (homeState as? HomeUiState.Content)
+                                                            ?.categories
+                                                            ?.map { it.title }
+                                                            ?: emptyList()
+                                                        dev.jmx.client.effect.glass.JmxGlassScrollableTabRow(
+                                                            tabs = homeCategoryTitles,
+                                                            selectedIndex = homePagerState.currentPage,
+                                                            onSelect = { index ->
+                                                                if (detailRequest == null && readerRequest == null) {
+                                                                    coroutineScope.launch { homePagerState.springAnimateToPage(index) }
+                                                                }
+                                                            },
+                                                            backdrop = pageBackdrop,
+                                                            contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 10.dp),
                                                         )
                                                     },
                                                 )
-                                                val homeCategoryTitles = (homeState as? HomeUiState.Content)
-                                                    ?.categories
-                                                    ?.map { it.title }
-                                                    ?: emptyList()
-                                                dev.jmx.client.effect.BlurTabRow(
-                                                    tabs = homeCategoryTitles,
-                                                    selectedIndex = homePagerState.currentPage,
-                                                    onTabSelected = { index ->
-                                                        if (!searchExpanded && searchTransitionProgress == 0f && detailRequest == null && readerRequest == null) {
-                                                            coroutineScope.launch { homePagerState.springAnimateToPage(index) }
-                                                        }
-                                                    },
-                                                    // 指示器与标签行滚动跟随分页实时进度，手动滑动时不再滞后。
-                                                    selectionProgress = {
-                                                        homePagerState.currentPage +
-                                                            homePagerState.currentPageOffsetFraction
-                                                    },
-                                                    modifier = Modifier.graphicsLayer {
-                                                        alpha = 1f - searchTransitionProgress
-                                                    },
-                                                )
-                                                }
-                                            }
                                         },
                                     ) { pagePadding ->
                                         HomeScreen(
@@ -614,7 +670,7 @@ internal fun JmxApp(
                                             state = homeState,
                                             isRefreshing = isHomeRefreshing,
                                             pagerState = homePagerState,
-                                            pagerEnabled = !searchExpanded && searchTransitionProgress == 0f && detailRequest == null && readerRequest == null,
+                                            pagerEnabled = detailRequest == null && readerRequest == null,
                                             liftedAlbumId = detailRequest
                                                 ?.takeIf {
                                                     it.origin == AlbumDetailOrigin.HOME && it.sourceBounds != null
@@ -667,6 +723,19 @@ internal fun JmxApp(
                                             },
                                         )
                                         }
+                                        // 玻璃下拉弹窗宿主：与顶栏 anchor 按钮同处一个 BoxScope。
+                                        GlassIconDropdownMenu(
+                                            show = homeMenuShow,
+                                            onDismissRequest = { homeMenuShow = false },
+                                            anchor = homeMenuAnchor,
+                                            anchorContent = { Icon(MiuixIcons.MoreCircle, contentDescription = null, modifier = Modifier.size(20.dp)) },
+                                            entries = listOf(DropdownEntry(items = listOf(
+                                                DropdownItem(text = "每周必看", summary = "按期刊浏览精选作品", onClick = { navigateAccount(JmxRoute.WEEKLY) }),
+                                                DropdownItem(text = "排行榜", summary = "日榜、周榜、月榜与总榜", onClick = { navigateAccount(JmxRoute.RANKING) }),
+                                            ))),
+                                            backdrop = pageBackdrop,
+                                        )
+                                        }
                                     }
                                     1 -> BookshelfScreen(
                                         innerPadding = PaddingValues(
@@ -699,7 +768,6 @@ internal fun JmxApp(
                                         },
                                         pendingGroupId = pendingBookshelfGroupId,
                                         onPendingGroupConsumed = { pendingBookshelfGroupId = null },
-                                        topBarBlurStyle = topBarBlurStyle,
                                         updateRecords = albumUpdateRecords,
                                         scanningUpdates = scanningAlbumUpdates,
                                         onConfirmUpdates = albumUpdateCenter::acknowledgeBookshelf,
@@ -715,28 +783,25 @@ internal fun JmxApp(
                                     )
                                     else -> {
                                         val pageBackdrop = rememberBarBackdrop()
+                                        val accountScrollBehavior = MiuixScrollBehavior()
                                         Scaffold(
-                                        modifier = Modifier.fillMaxSize(),
+                                        modifier = Modifier.fillMaxSize().nestedScroll(accountScrollBehavior.nestedScrollConnection),
                                         containerColor = Color.Transparent,
                                         topBar = {
-                                            BlurredBar(
+                                            JmxGlassTopBar(
+                                                scrollBehavior = accountScrollBehavior,
+                                                title = "我的",
                                                 backdrop = pageBackdrop,
-                                                style = topBarBlurStyle,
-                                            ) {
-                                                SmallTopAppBar(
-                                                    title = "我的",
-                                                    color = if (pageBackdrop != null) Color.Transparent else MiuixTheme.colorScheme.surface,
-                                                    actions = {
-                                                        IconButton(onClick = { navigateAccount(JmxRoute.SETTINGS) }) {
-                                                            Icon(
-                                                                imageVector = MiuixIcons.Settings,
-                                                                contentDescription = "设置",
-                                                                tint = MiuixTheme.colorScheme.onBackground,
-                                                            )
-                                                        }
-                                                    },
-                                                )
-                                            }
+                                                actions = {
+                                                    GlassIconButton(onClick = { navigateAccount(JmxRoute.SETTINGS) }) {
+                                                        Icon(
+                                                            imageVector = MiuixIcons.Settings,
+                                                            contentDescription = "设置",
+                                                            tint = MiuixTheme.colorScheme.onSurface,
+                                                        )
+                                                    }
+                                                },
+                                            )
                                         },
                                     ) { pagePadding ->
                                         AccountScreen(
@@ -795,7 +860,6 @@ internal fun JmxApp(
                             onResume = { id -> downloadOperation { offlineManager.resume(setOf(id)) } },
                             onRetryDownload = { id -> downloadOperation { offlineManager.resume(setOf(id)) } },
                             onRetryDownloads = { ids -> downloadOperation { offlineManager.resume(ids) } },
-                            topBarBlurStyle = topBarBlurStyle,
                             liftedAlbumId = detailRequest?.takeIf { it.origin == AlbumDetailOrigin.DOWNLOADS && it.sourceBounds != null }?.album?.id,
                         )
                         JmxRoute.WEEKLY, JmxRoute.RANKING -> DiscoveryScreen(
@@ -806,7 +870,6 @@ internal fun JmxApp(
                                 if (detailRequest == null) detailRequest = AlbumDetailTransitionRequest(album, bounds, AlbumDetailOrigin.DISCOVERY)
                             },
                             liftedAlbumId = detailRequest?.takeIf { it.origin == AlbumDetailOrigin.DISCOVERY && it.sourceBounds != null }?.album?.id,
-                            topBarBlurStyle = topBarBlurStyle,
                         )
                         JmxRoute.ABOUT -> AboutScreen(
                             innerPadding = PaddingValues(),
@@ -827,7 +890,6 @@ internal fun JmxApp(
                                 bookshelfRevision++
                                 navigateAccountBack()
                             },
-                            topBarBlurStyle = topBarBlurStyle,
                         )
                         else -> {
                             val pageBackdrop = rememberBarBackdrop()
@@ -888,7 +950,6 @@ internal fun JmxApp(
                                     repository = accountDataRepository,
                                     selection = favoriteSelection.takeIf { route == JmxRoute.FAVORITES },
                                     historyRemoval = historyRemoval.takeIf { route == JmxRoute.HISTORY },
-                                    topBarBlurStyle = topBarBlurStyle,
                                     sessionRevision = accountSessionRevision,
                                     favoriteOrder = favoriteSortOrder,
                                     favoriteDirection = favoriteSortDirection,
@@ -914,22 +975,13 @@ internal fun JmxApp(
                                     },
                                     title = route.title.takeIf { route == JmxRoute.FAVORITES },
                                     onBack = ::navigateAccountBack.takeIf { route == JmxRoute.FAVORITES },
-                                    topBarActions = {
-                                        if (route == JmxRoute.FAVORITES && !favoriteSelection.selecting) {
-                                            FavoriteSortAction(
-                                                order = favoriteSortOrder,
-                                                direction = favoriteSortDirection,
-                                                onExpandedChange = { favoriteSelection.sortMenuExpanded = it },
-                                                onOrderSelected = {
-                                                    favoriteSortOrder = it
-                                                    settingsRepository.setFavoriteSortOrder(it)
-                                                },
-                                                onDirectionSelected = {
-                                                    favoriteSortDirection = it
-                                                    settingsRepository.setFavoriteSortDirection(it)
-                                                },
-                                            )
-                                        }
+                                    onFavoriteOrderSelected = {
+                                        favoriteSortOrder = it
+                                        settingsRepository.setFavoriteSortOrder(it)
+                                    },
+                                    onFavoriteDirectionSelected = {
+                                        favoriteSortDirection = it
+                                        settingsRepository.setFavoriteSortDirection(it)
                                     },
                                 )
                                 JmxRoute.DAILY -> accountProfile?.let {
@@ -983,7 +1035,6 @@ internal fun JmxApp(
                                         bookshelfRevision++
                                         accountSessionRevision++
                                     },
-                                    onTopBarBlurStyleChanged = { topBarBlurStyle = it },
                                     onLiquidGlassNavBarChanged = { liquidGlassNavBar = it },
                                     onFloatingNavBarStyleChanged = { floatingNavBarStyle = it },
                                     comicUpdateSummary = albumUpdateSummary,
@@ -1020,50 +1071,50 @@ internal fun JmxApp(
                 }
             }
 
-        searchTransition.AnimatedVisibility(
-            visible = { it },
-            enter = fadeIn(tween(240)),
-            exit = fadeOut(tween(240)),
+        // HyperOS 4 玻璃搜索浮层（对齐 VNDB）：底栏尾部玻璃钮或顶栏搜索图标展开，
+        // 输入即搜。覆盖层自身完成展开/收起动画与返回拦截，输入框状态外置所以详情页
+        // 可以预填关键词跳进来。
+        JmxGlassSearchOverlay(
+            expanded = searchExpanded,
+            onDismissRequest = {
+                searchExpanded = false
+                searchQueryState.clearText()
+            },
+            scrollMaterialThreshold = 12.dp,
+            queryState = searchQueryState,
+            label = "搜索标题、标签或JM车号",
+            scrollOffset = {
+                when {
+                    searchGridState.layoutInfo.totalItemsCount == 0 -> 0f
+                    searchGridState.firstVisibleItemIndex > 0 -> Float.MAX_VALUE
+                    else -> searchGridState.firstVisibleItemScrollOffset.toFloat()
+                }
+            },
             modifier = Modifier
                 .fillMaxSize()
                 .zIndex(5f),
         ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(MiuixTheme.colorScheme.surface)
-                    .pointerInput(Unit) {
-                        // Participate in hit testing over empty search space; do not consume
-                        // child gestures, but never let taps reach the fading home controls.
-                        awaitPointerEventScope { while (true) awaitPointerEvent() }
-                    },
-            ) {
-                ComicSearchScreen(
-                    homeRepository = homeRepository,
-                    initialQuery = pendingSearchQuery,
-                    transitionProgress = { searchTransitionProgress },
-                    manageSystemBar = detailRequest == null && readerRequest == null,
-                    liftedAlbumId = detailRequest
-                        ?.takeIf {
-                            it.origin == AlbumDetailOrigin.SEARCH && it.sourceBounds != null
-                        }
-                        ?.album
-                        ?.id,
-                    onDismiss = {
-                        searchExpanded = false
-                        pendingSearchQuery = null
-                    },
-                    onAlbumSelected = { album, sourceBounds ->
-                        if (detailRequest == null) {
-                            detailRequest = AlbumDetailTransitionRequest(
-                                album = album,
-                                sourceBounds = sourceBounds,
-                                origin = AlbumDetailOrigin.SEARCH,
-                            )
-                        }
-                    },
-                )
-            }
+            ComicSearchOverlayContent(
+                queryState = searchQueryState,
+                gridState = searchGridState,
+                homeRepository = homeRepository,
+                manageSystemBar = detailRequest == null && readerRequest == null,
+                liftedAlbumId = detailRequest
+                    ?.takeIf {
+                        it.origin == AlbumDetailOrigin.SEARCH && it.sourceBounds != null
+                    }
+                    ?.album
+                    ?.id,
+                onAlbumSelected = { album, sourceBounds ->
+                    if (detailRequest == null) {
+                        detailRequest = AlbumDetailTransitionRequest(
+                            album = album,
+                            sourceBounds = sourceBounds,
+                            origin = AlbumDetailOrigin.SEARCH,
+                        )
+                    }
+                },
+            )
         }
 
         // 点开就算"看过"：用户要求不必真的阅读。这里先按已知话数清掉提示，
@@ -1114,9 +1165,9 @@ internal fun JmxApp(
                         }
                     },
                     onSearchRequested = { query ->
-                        pendingSearchQuery = query
+                        // 详情页点标签/作者：预填进输入框再展开浮层，首帧即搜（不等防抖）。
+                        searchQueryState.setTextAndPlaceCursorAtEnd(query)
                         while (routeStack.size > 1) routeStack.removeAt(routeStack.lastIndex)
-                        mainPagerState.animateToPage(0)
                         searchExpanded = true
                     },
                     onStartReading = { readerRequest = it },
@@ -1124,7 +1175,6 @@ internal fun JmxApp(
                     onChaptersLoaded = { albumId, chapterCount ->
                         albumUpdateCenter.markSeen(albumId, chapterCount)
                     },
-                    topBarBlurStyle = topBarBlurStyle,
                 )
             }
         }
@@ -1248,6 +1298,8 @@ private fun navigationRailStartInsets(): WindowInsets =
 private data class JmxTab(
     val label: String,
     val icon: ImageVector,
+    /** HyperOS 4 玻璃底栏（OS4 样式）使用的玻璃图标。 */
+    val glassIcon: ImageVector,
 )
 
 private const val ACCOUNT_TAB_INDEX = 2

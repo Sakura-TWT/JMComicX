@@ -28,7 +28,7 @@ android {
     buildToolsVersion = "37.0.0"
     compileSdk {
         version = release(37) {
-            minorApiLevel = 0
+            minorApiLevel = 2
         }
     }
 
@@ -128,6 +128,9 @@ dependencies {
     implementation(libs.miuix.nav.android)
     implementation(libs.miuix.preference.android)
     implementation(libs.miuix.ui.android)
+    implementation(libs.miuix.material.android)
+    implementation(libs.miuix.glass.android)
+    implementation(libs.miuix.glass.icons.android)
     implementation(libs.okhttp)
     implementation(libs.opencc4j)
 

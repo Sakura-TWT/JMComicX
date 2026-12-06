@@ -12,6 +12,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -51,7 +52,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import dev.jmx.client.core.api.FavoriteFolder
 import dev.jmx.client.core.result.JmxResult
-import dev.jmx.client.effect.BlurTabRow
 import dev.jmx.client.effect.BlurredBar
 import dev.jmx.client.effect.TopBarBlurStyle
 import kotlinx.coroutines.CancellationException
@@ -64,6 +64,15 @@ import top.yukonga.miuix.kmp.basic.DropdownItem
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.Scaffold
+import top.yukonga.miuix.kmp.glass.GlassIconDropdownMenu
+import top.yukonga.miuix.kmp.glass.GlassTopAppBarDefaults
+import top.yukonga.miuix.kmp.glass.glassPopupAnchor
+import top.yukonga.miuix.kmp.glass.glassPopupAnchorContent
+import top.yukonga.miuix.kmp.glass.rememberGlassPopupAnchor
+import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import dev.jmx.client.effect.glass.JmxGlassTopBar
+import top.yukonga.miuix.kmp.glass.GlassIconButton
 import top.yukonga.miuix.kmp.basic.SmallTopAppBar
 import top.yukonga.miuix.kmp.basic.Surface
 import top.yukonga.miuix.kmp.basic.Text
@@ -81,7 +90,9 @@ import top.yukonga.miuix.kmp.icon.extended.Sort
 import top.yukonga.miuix.kmp.menu.WindowIconCascadingDropdownMenu
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.window.WindowDialog
+import androidx.compose.foundation.pager.PagerDefaults
 import top.yukonga.miuix.kmp.utils.PagerGestureNestedScrollConnection
+import top.yukonga.miuix.kmp.utils.PagerNavigationSpringSpec
 import top.yukonga.miuix.kmp.utils.pagerGestureOverride
 import top.yukonga.miuix.kmp.utils.springAnimateToPage
 
@@ -121,15 +132,13 @@ internal class FavoriteCollectionSelection {
 @Composable
 internal fun FavoriteSelectionAction(selection: FavoriteCollectionSelection, selecting: Boolean = selection.selecting) {
     if (selecting) {
-        IconButton(
-            onClick = {
-                selection.selectedIds = if (selection.selectedIds.containsAll(selection.availableIds)) {
+        GlassIconButton(
+            onClick = { if (!selection.busy && !selection.showFolderPicker && selection.availableIds.isNotEmpty()) {
+selection.selectedIds = if (selection.selectedIds.containsAll(selection.availableIds)) {
                     selection.selectedIds - selection.availableIds
                 } else selection.selectedIds + selection.availableIds
-            },
-            enabled = !selection.busy && !selection.showFolderPicker && selection.availableIds.isNotEmpty(),
-            minWidth = 42.dp,
-            minHeight = 42.dp,
+} },
+            surfaceAlpha = if (!selection.busy && !selection.showFolderPicker && selection.availableIds.isNotEmpty()) 1f else 0.38f,
         ) {
             Icon(
                 imageVector = MiuixIcons.SelectAll,
@@ -137,14 +146,12 @@ internal fun FavoriteSelectionAction(selection: FavoriteCollectionSelection, sel
                 tint = MiuixTheme.colorScheme.onBackground,
             )
         }
-        IconButton(
-            onClick = {
-                selection.error = null
+        GlassIconButton(
+            onClick = { if (!selection.busy && !selection.showFolderPicker && selection.selectedIds.isNotEmpty()) {
+selection.error = null
                 selection.showFolderPicker = true
-            },
-            enabled = !selection.busy && !selection.showFolderPicker && selection.selectedIds.isNotEmpty(),
-            minWidth = 42.dp,
-            minHeight = 42.dp,
+} },
+            surfaceAlpha = if (!selection.busy && !selection.showFolderPicker && selection.selectedIds.isNotEmpty()) 1f else 0.38f,
         ) {
             if (selection.busy) {
                 CircularProgressIndicator(
@@ -160,20 +167,18 @@ internal fun FavoriteSelectionAction(selection: FavoriteCollectionSelection, sel
                 )
             }
         }
-        IconButton(
-            onClick = selection::cancel,
-            enabled = !selection.busy && !selection.showFolderPicker,
-            minWidth = 42.dp,
-            minHeight = 42.dp,
+        GlassIconButton(
+            onClick = { if (!selection.busy && !selection.showFolderPicker) selection.cancel() },
+            surfaceAlpha = if (!selection.busy && !selection.showFolderPicker) 1f else 0.38f,
         ) {
             Icon(imageVector = MiuixIcons.Close, contentDescription = "退出多选", tint = MiuixTheme.colorScheme.onBackground)
         }
     } else {
-        IconButton(
-            onClick = { selection.begin() },
-            enabled = !selection.busy && selection.availableIds.isNotEmpty(),
-            minWidth = 42.dp,
-            minHeight = 42.dp,
+        GlassIconButton(
+            onClick = { if (!selection.busy && selection.availableIds.isNotEmpty()) {
+selection.begin()
+} },
+            surfaceAlpha = if (!selection.busy && selection.availableIds.isNotEmpty()) 1f else 0.38f,
         ) {
             Icon(imageVector = MiuixIcons.SelectAll, contentDescription = "选择漫画", tint = MiuixTheme.colorScheme.onBackground)
         }
@@ -218,24 +223,22 @@ internal class HistoryRemovalController {
 internal fun HistoryRemovalActions(removal: HistoryRemovalController) {
     if (removal.busy) {
         Text(text = "已处理 ${removal.processed}", style = MiuixTheme.textStyles.footnote1)
-        IconButton(onClick = { removal.job?.cancel() }, minWidth = 44.dp, minHeight = 44.dp) {
+        GlassIconButton(onClick = { removal.job?.cancel() }) {
             Icon(imageVector = MiuixIcons.Close, contentDescription = "停止清理", tint = MiuixTheme.colorScheme.onBackground)
         }
         return
     }
     val hasItems = removal.availableIds.isNotEmpty()
     if (removal.selecting) {
-        IconButton(
-            onClick = {
-                removal.selectedIds = if (removal.selectedIds.containsAll(removal.availableIds)) {
+        GlassIconButton(
+            onClick = { if (!removal.busy && hasItems) {
+removal.selectedIds = if (removal.selectedIds.containsAll(removal.availableIds)) {
                     removal.selectedIds - removal.availableIds
                 } else {
                     removal.selectedIds + removal.availableIds
                 }
-            },
-            enabled = !removal.busy && hasItems,
-            minWidth = 44.dp,
-            minHeight = 44.dp,
+} },
+            surfaceAlpha = if (!removal.busy && hasItems) 1f else 0.38f,
         ) {
             Icon(
                 imageVector = MiuixIcons.SelectAll,
@@ -247,11 +250,11 @@ internal fun HistoryRemovalActions(removal: HistoryRemovalController) {
                 tint = MiuixTheme.colorScheme.onBackground,
             )
         }
-        IconButton(
-            onClick = { removal.confirmDeleteSelected = true },
-            enabled = !removal.busy && removal.selectedIds.isNotEmpty(),
-            minWidth = 44.dp,
-            minHeight = 44.dp,
+        GlassIconButton(
+            onClick = { if (!removal.busy && removal.selectedIds.isNotEmpty()) {
+removal.confirmDeleteSelected = true
+} },
+            surfaceAlpha = if (!removal.busy && removal.selectedIds.isNotEmpty()) 1f else 0.38f,
         ) {
             if (removal.busy) {
                 CircularProgressIndicator(size = 22.dp, strokeWidth = 2.dp)
@@ -263,20 +266,18 @@ internal fun HistoryRemovalActions(removal: HistoryRemovalController) {
                 )
             }
         }
-        IconButton(
-            onClick = removal::cancel,
-            enabled = !removal.busy,
-            minWidth = 44.dp,
-            minHeight = 44.dp,
+        GlassIconButton(
+            onClick = { if (!removal.busy) removal.cancel() },
+            surfaceAlpha = if (!removal.busy) 1f else 0.38f,
         ) {
             Icon(imageVector = MiuixIcons.Close, contentDescription = "退出删除", tint = MiuixTheme.colorScheme.onBackground)
         }
     } else {
-        IconButton(
-            onClick = { removal.begin() },
-            enabled = !removal.busy && hasItems,
-            minWidth = 44.dp,
-            minHeight = 44.dp,
+        GlassIconButton(
+            onClick = { if (!removal.busy && hasItems) {
+removal.begin()
+} },
+            surfaceAlpha = if (!removal.busy && hasItems) 1f else 0.38f,
         ) {
             Icon(
                 imageVector = MiuixIcons.SelectAll,
@@ -284,11 +285,11 @@ internal fun HistoryRemovalActions(removal: HistoryRemovalController) {
                 tint = MiuixTheme.colorScheme.onBackground,
             )
         }
-        IconButton(
-            onClick = { removal.confirmClearAll = true },
-            enabled = !removal.busy && hasItems,
-            minWidth = 44.dp,
-            minHeight = 44.dp,
+        GlassIconButton(
+            onClick = { if (!removal.busy && hasItems) {
+removal.confirmClearAll = true
+} },
+            surfaceAlpha = if (!removal.busy && hasItems) 1f else 0.38f,
         ) {
             if (removal.busy) {
                 CircularProgressIndicator(size = 22.dp, strokeWidth = 2.dp)
@@ -323,7 +324,11 @@ internal fun AccountCollectionScreen(
     title: String? = null,
     onBack: (() -> Unit)? = null,
     topBarActions: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit = {},
+    onFavoriteOrderSelected: (FavoriteSortOrder) -> Unit = {},
+    onFavoriteDirectionSelected: (FavoriteSortDirection) -> Unit = {},
 ) {
+    val favoriteSortAnchor = rememberGlassPopupAnchor()
+    var favoriteSortMenuShow by remember { mutableStateOf(false) }
     val ownSelection = remember(sessionRevision, repository) { FavoriteCollectionSelection() }
     val activeSelection = selection ?: ownSelection
     val favorites = kind == AccountCollectionKind.FAVORITES
@@ -562,17 +567,23 @@ internal fun AccountCollectionScreen(
     }
 
     val pagerEnabled = favorites && !activeSelection.selecting && !activeSelection.busy &&
-        !activeSelection.showFolderPicker && !activeSelection.sortMenuExpanded && !restoringFolderPage
+        !activeSelection.showFolderPicker && !favoriteSortMenuShow && !restoringFolderPage
     val collectionContent: @Composable (PaddingValues) -> Unit = { pagePadding ->
         Box(
             modifier = Modifier.fillMaxSize()
                 .then(if (backdrop != null) Modifier.layerBackdrop(backdrop) else Modifier)
                 .background(MiuixTheme.colorScheme.surface),
         ) {
+            // 0.9.5 起 pagerGestureOverride 需要与分页器共用同一份 flingBehavior。
+            val pagerFlingBehavior = PagerDefaults.flingBehavior(
+                state = pagerState,
+                snapAnimationSpec = PagerNavigationSpringSpec,
+            )
             HorizontalPager(
                 state = pagerState,
-                modifier = Modifier.fillMaxSize().pagerGestureOverride(pagerState, enabled = pagerEnabled),
+                modifier = Modifier.fillMaxSize().pagerGestureOverride(pagerState, pagerFlingBehavior, enabled = pagerEnabled),
                 userScrollEnabled = false,
+                flingBehavior = pagerFlingBehavior,
                 pageNestedScrollConnection = PagerGestureNestedScrollConnection,
                 key = { index -> if (index == 0) "all" else folders[index - 1].id },
             ) { page ->
@@ -609,41 +620,55 @@ internal fun AccountCollectionScreen(
     if (favorites) {
         // SmallTopAppBar owns the status-bar inset; Scaffold measures the complete header.
         // Neither the parent route padding nor an independently measured overlay is added.
+        Box(modifier = Modifier.fillMaxSize()) {
+        val scrollBehavior = MiuixScrollBehavior()
         Scaffold(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier.fillMaxSize().nestedScroll(scrollBehavior.nestedScrollConnection),
             containerColor = Color.Transparent,
             topBar = {
-                BlurredBar(backdrop = backdrop, style = topBarBlurStyle) {
-                    Column(
-                        modifier = Modifier.fillMaxWidth()
-                            .then(if (backdrop == null) Modifier.background(MiuixTheme.colorScheme.surface) else Modifier),
-                    ) {
-                        AnimatedContent(
-                            targetState = activeSelection.selecting,
-                            transitionSpec = {
-                                (fadeIn(tween(220)) + slideInVertically { it / 3 }) togetherWith
-                                    (fadeOut(tween(140)) + slideOutVertically { -it / 4 })
-                            },
-                            label = "FavoriteTopBarMode",
-                        ) { multiSelect ->
-                            SmallTopAppBar(
-                                title = if (multiSelect) "已选择 ${activeSelection.selectedIds.size} 部" else title ?: "我的收藏",
-                                titlePadding = if (multiSelect) 8.dp else TopAppBarDefaults.TitlePadding,
-                                color = Color.Transparent,
-                                navigationIcon = {
-                                    if (!multiSelect && onBack != null) {
-                                        IconButton(onClick = onBack) {
-                                            Icon(
-                                                imageVector = MiuixIcons.Back,
-                                                contentDescription = "返回",
-                                                tint = MiuixTheme.colorScheme.onBackground,
-                                            )
-                                        }
-                                    }
-                                },
+                AnimatedContent(
+                    targetState = activeSelection.selecting,
+                    transitionSpec = {
+                        (fadeIn(tween(220)) + slideInVertically { it / 3 }) togetherWith
+                            (fadeOut(tween(140)) + slideOutVertically { -it / 4 })
+                    },
+                    label = "FavoriteTopBarMode",
+                ) { multiSelect ->
+                    JmxGlassTopBar(
+                        scrollBehavior = scrollBehavior,
+                        title = if (multiSelect) "已选择 ${activeSelection.selectedIds.size} 部" else title ?: "我的收藏",
+                        backdrop = backdrop,
+                        navigationIcon = {
+                            if (!multiSelect && onBack != null) {
+                                GlassIconButton(onClick = onBack) {
+                                    Icon(
+                                        imageVector = MiuixIcons.Back,
+                                        contentDescription = "返回",
+                                        tint = MiuixTheme.colorScheme.onSurface,
+                                    )
+                                }
+                            }
+                        },
                                 actions = {
                                     FavoriteSelectionAction(activeSelection, selecting = multiSelect)
                                     if (!multiSelect) topBarActions()
+                                    if (!multiSelect && favorites) {
+                                        GlassIconButton(
+                                            onClick = { favoriteSortMenuShow = !favoriteSortMenuShow },
+                                            modifier = Modifier.glassPopupAnchor(
+                                                anchor = favoriteSortAnchor,
+                                                cornerRadius = GlassTopAppBarDefaults.ButtonSize / 2,
+                                                floating = true,
+                                            ),
+                                        ) {
+                                            Icon(
+                                                imageVector = MiuixIcons.Sort,
+                                                contentDescription = "排序：${favoriteOrder.label} · ${favoriteDirection.label}",
+                                                tint = MiuixTheme.colorScheme.onSurface,
+                                                modifier = Modifier.size(20.dp).glassPopupAnchorContent(favoriteSortAnchor),
+                                            )
+                                        }
+                                    }
                                 },
                                 bottomContent = {
                                     if (!multiSelect) {
@@ -652,25 +677,48 @@ internal fun AccountCollectionScreen(
                                             pagerState = pagerState,
                                             enabled = pagerEnabled,
                                             scope = scope,
+                                            backdrop = backdrop,
                                         )
+                                    }
+                                    if (folderError != null) {
+                                        Row(modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                                            Text(text = "资料夹读取失败", modifier = Modifier.weight(1f), style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.error)
+                                            TextButton(text = "重试", onClick = { foldersRetry++ }, enabled = !foldersLoading && !activeSelection.busy)
+                                        }
+                                    }
+                                    activeSelection.message?.let { message ->
+                                        Text(text = message, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp), style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.primary)
                                     }
                                 },
                             )
                         }
-                        if (folderError != null) {
-                            Row(modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Text(text = "资料夹读取失败", modifier = Modifier.weight(1f), style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.error)
-                                TextButton(text = "重试", onClick = { foldersRetry++ }, enabled = !foldersLoading && !activeSelection.busy)
-                            }
-                        }
-                        activeSelection.message?.let { message ->
-                            Text(text = message, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp), style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.primary)
-                        }
-                    }
-                }
             },
             content = collectionContent,
         )
+        // 玻璃排序弹窗宿主：与顶栏 anchor 按钮同处一个 BoxScope。
+        if (favorites) {
+            GlassIconDropdownMenu(
+                show = favoriteSortMenuShow,
+                onDismissRequest = { favoriteSortMenuShow = false },
+                anchor = favoriteSortAnchor,
+                anchorContent = { Icon(MiuixIcons.Sort, contentDescription = null, modifier = Modifier.size(20.dp)) },
+                entries = listOf(DropdownEntry(items = buildList {
+                    FavoriteSortOrder.entries.forEach { option ->
+                        add(DropdownItem(text = option.label, selected = option == favoriteOrder, onClick = { onFavoriteOrderSelected(option) }))
+                    }
+                    add(DropdownItem(
+                        text = "排序方向",
+                        summary = favoriteDirection.label,
+                        children = FavoriteSortDirection.entries.map { option ->
+                            DropdownItem(text = option.label, selected = option == favoriteDirection, onClick = { onFavoriteDirectionSelected(option) })
+                        },
+                    ))
+                })),
+                backdrop = backdrop,
+                collapseOnSelection = false,
+            )
+        }
+        }
     } else {
         collectionContent(innerPadding)
     }
@@ -722,12 +770,14 @@ private fun CollectionFolderTabs(
     pagerState: androidx.compose.foundation.pager.PagerState,
     enabled: Boolean,
     scope: kotlinx.coroutines.CoroutineScope,
+    backdrop: LayerBackdrop? = null,
 ) {
-    BlurTabRow(
+    dev.jmx.client.effect.glass.JmxGlassScrollableTabRow(
         tabs = tabs,
         selectedIndex = pagerState.currentPage.coerceIn(tabs.indices),
-        onTabSelected = { index -> if (enabled) scope.launch { pagerState.springAnimateToPage(index) } },
-        selectionProgress = { pagerState.currentPage + pagerState.currentPageOffsetFraction },
+        onSelect = { index -> if (enabled) scope.launch { pagerState.springAnimateToPage(index) } },
+        backdrop = backdrop,
+        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 10.dp),
     )
 }
 
@@ -844,32 +894,6 @@ private fun CollectionFolderPage(
     }
 }
 
-@Composable
-internal fun FavoriteSortAction(
-    order: FavoriteSortOrder,
-    direction: FavoriteSortDirection,
-    onOrderSelected: (FavoriteSortOrder) -> Unit,
-    onDirectionSelected: (FavoriteSortDirection) -> Unit,
-    onExpandedChange: (Boolean) -> Unit = {},
-) {
-    val entry = DropdownEntry(
-        items = buildList {
-            FavoriteSortOrder.entries.forEach { option ->
-                add(DropdownItem(text = option.label, selected = option == order, onClick = { onOrderSelected(option) }))
-            }
-            add(DropdownItem(
-                text = "排序方向",
-                summary = direction.label,
-                children = FavoriteSortDirection.entries.map { option ->
-                    DropdownItem(text = option.label, selected = option == direction, onClick = { onDirectionSelected(option) })
-                },
-            ))
-        },
-    )
-    WindowIconCascadingDropdownMenu(entry = entry, onExpandedChange = onExpandedChange) {
-        Icon(imageVector = MiuixIcons.Sort, contentDescription = "排序：${order.label} · ${direction.label}", tint = MiuixTheme.colorScheme.onBackground)
-    }
-}
 
 @Composable
 private fun AccountCollectionGrid(

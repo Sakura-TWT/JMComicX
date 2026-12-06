@@ -6,7 +6,9 @@ internal fun JmxError.toUiMessage(): String {
     return when (this) {
         is JmxError.Network -> "网络请求失败：$message"
         is JmxError.Http -> "线路返回 HTTP $code：$message"
-        is JmxError.Api -> "接口返回错误 $code：$message"
+        // code=200 的 Api 错误是服务端在成功响应里给出的业务结论，message 本身已可读，
+        // 再套一层"接口返回错误 200"只会把可行动的提示变成噪音。
+        is JmxError.Api -> if (code == 200) message else "接口返回错误 $code：$message"
         is JmxError.Decode -> "响应解密或解析失败：$message"
         is JmxError.EmptyData -> "服务端暂时没有返回数据"
         is JmxError.Schema -> "响应结构暂不匹配：$message"

@@ -46,6 +46,10 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import dev.jmx.client.effect.glass.JmxGlassTopBar
+import top.yukonga.miuix.kmp.glass.GlassIconButton
 import dev.jmx.client.effect.BlurredBar
 import dev.jmx.client.effect.TopBarBlurStyle
 import dev.jmx.client.effect.rememberBarBackdrop
@@ -156,12 +160,12 @@ internal fun OfflineDownloadsScreen(
     }
     BackHandler(enabled = selectionMode && pendingDeletion.isEmpty()) { if (!state.busy) cancelSelection() }
 
+    val scrollBehavior = MiuixScrollBehavior()
     Scaffold(
-        modifier = modifier.fillMaxSize(),
+        modifier = modifier.fillMaxSize().nestedScroll(scrollBehavior.nestedScrollConnection),
         containerColor = Color.Transparent,
         topBar = {
-            BlurredBar(backdrop = backdrop, style = topBarBlurStyle) {
-                AnimatedContent(
+            AnimatedContent(
                     targetState = selectionMode,
                     transitionSpec = {
                         (fadeIn(tween(220)) + slideInVertically { it / 3 }) togetherWith
@@ -169,24 +173,22 @@ internal fun OfflineDownloadsScreen(
                     },
                     label = "OfflineDownloadsSelectionBar",
                 ) { selecting ->
-                    SmallTopAppBar(
+                    JmxGlassTopBar(
+                        scrollBehavior = scrollBehavior,
                         title = if (selecting) "已选择 ${selectedIds.size} 部" else "离线下载",
-                        titlePadding = if (selecting) 8.dp else TopAppBarDefaults.TitlePadding,
-                        color = if (backdrop != null) Color.Transparent else MiuixTheme.colorScheme.surface,
+                        backdrop = backdrop,
                         navigationIcon = {
                             if (!selecting) {
-                                IconButton(onClick = onBack) {
-                                    Icon(MiuixIcons.Back, contentDescription = "返回", tint = MiuixTheme.colorScheme.onBackground)
+                                GlassIconButton(onClick = onBack) {
+                                    Icon(MiuixIcons.Back, contentDescription = "返回", tint = MiuixTheme.colorScheme.onSurface)
                                 }
                             }
                         },
                         actions = {
                             if (selecting) {
-                                IconButton(
-                                    onClick = { savedSelection = ArrayList(toggleAllDownloadSelection(selectedIds, availableIds)) },
-                                    enabled = availableIds.isNotEmpty() && !state.busy,
-                                    minWidth = 42.dp,
-                                    minHeight = 42.dp,
+                                GlassIconButton(
+                                    onClick = { if (availableIds.isNotEmpty() && !state.busy) { savedSelection = ArrayList(toggleAllDownloadSelection(selectedIds, availableIds)) } },
+                                    surfaceAlpha = if (availableIds.isNotEmpty() && !state.busy) 1f else 0.38f,
                                 ) {
                                     Icon(
                                         imageVector = MiuixIcons.SelectAll,
@@ -194,20 +196,15 @@ internal fun OfflineDownloadsScreen(
                                         tint = MiuixTheme.colorScheme.onBackground,
                                     )
                                 }
-                                IconButton(
-                                    onClick = { onExport(selectedIds.toSet()) },
-                                    enabled = canExportSelection && !state.busy,
-                                    minWidth = 42.dp,
-                                    minHeight = 42.dp,
+                                GlassIconButton(
+                                    onClick = { if (canExportSelection && !state.busy) { onExport(selectedIds.toSet()) } },
+                                    surfaceAlpha = if (canExportSelection && !state.busy) 1f else 0.38f,
                                 ) {
                                     Icon(MiuixIcons.Share, contentDescription = "导出已选漫画", tint = MiuixTheme.colorScheme.primary)
                                 }
-                                IconButton(
-                                    onClick = { pendingDeletion = selectedIds.toSet() },
-                                    enabled = selectedIds.isNotEmpty() && !state.busy,
-                                    holdDownState = pendingDeletion.isNotEmpty(),
-                                    minWidth = 42.dp,
-                                    minHeight = 42.dp,
+                                GlassIconButton(
+                                    onClick = { if (selectedIds.isNotEmpty() && !state.busy) { pendingDeletion = selectedIds.toSet() } },
+                                    surfaceAlpha = if (selectedIds.isNotEmpty() && !state.busy) 1f else 0.38f,
                                 ) {
                                     Icon(MiuixIcons.Delete, contentDescription = "删除已选漫画", tint = MiuixTheme.colorScheme.error)
                                 }
@@ -220,11 +217,9 @@ internal fun OfflineDownloadsScreen(
                                     Icon(MiuixIcons.Close, contentDescription = "退出多选", tint = MiuixTheme.colorScheme.onBackground)
                                 }
                             } else {
-                                IconButton(
-                                    onClick = { selectionMode = true },
-                                    enabled = visibleItems.isNotEmpty() && !state.busy,
-                                    minWidth = 42.dp,
-                                    minHeight = 42.dp,
+                                GlassIconButton(
+                                    onClick = { if (visibleItems.isNotEmpty() && !state.busy) { selectionMode = true } },
+                                    surfaceAlpha = if (visibleItems.isNotEmpty() && !state.busy) 1f else 0.38f,
                                 ) {
                                     Icon(MiuixIcons.SelectAll, contentDescription = "选择漫画", tint = MiuixTheme.colorScheme.onBackground)
                                 }
@@ -232,7 +227,6 @@ internal fun OfflineDownloadsScreen(
                         },
                     )
                 }
-            }
         },
     ) { innerPadding ->
         Box(

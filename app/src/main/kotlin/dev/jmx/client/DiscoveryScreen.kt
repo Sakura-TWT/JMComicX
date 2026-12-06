@@ -16,9 +16,19 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import dev.jmx.client.effect.BlurTabRow
+import top.yukonga.miuix.kmp.glass.GlassTabRow
 import dev.jmx.client.effect.BlurredBar
 import dev.jmx.client.effect.TopBarBlurStyle
+import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import dev.jmx.client.effect.glass.JmxGlassTopBar
+import top.yukonga.miuix.kmp.glass.GlassIconButton
+import top.yukonga.miuix.kmp.glass.GlassIconDropdownMenu
+import top.yukonga.miuix.kmp.glass.GlassPopupSizing
+import top.yukonga.miuix.kmp.glass.GlassTopAppBarDefaults
+import top.yukonga.miuix.kmp.glass.glassPopupAnchor
+import top.yukonga.miuix.kmp.glass.glassPopupAnchorContent
+import top.yukonga.miuix.kmp.glass.rememberGlassPopupAnchor
 import dev.jmx.client.effect.rememberBarBackdrop
 import top.yukonga.miuix.kmp.basic.*
 import top.yukonga.miuix.kmp.blur.layerBackdrop
@@ -65,6 +75,11 @@ internal fun DiscoveryScreen(
     val feed = if (query != null && state.query != query) DiscoveryFeedState(query = query, loading = true) else state
     val refreshing = weekly?.let { weekState.refreshing } ?: (feed.loading && feed.nextPage == 1 && feed.forceRefresh)
     val backdrop = rememberBarBackdrop()
+    // OS4 玻璃下拉：anchor 贯穿顶栏按钮与根级弹窗宿主（对齐 miuix 示例的接线）。
+    val weekMenuAnchor = rememberGlassPopupAnchor()
+    val categoryMenuAnchor = rememberGlassPopupAnchor()
+    var weekMenuShow by remember { mutableStateOf(false) }
+    var categoryMenuShow by remember { mutableStateOf(false) }
     val density = LocalDensity.current
     val menuHeight = with(density) { LocalWindowInfo.current.containerSize.height.toDp() * 0.6f }
     val gridState = rememberLazyGridState()
@@ -107,49 +122,49 @@ internal fun DiscoveryScreen(
         }
     }
 
-    Scaffold(
-        modifier = modifier.fillMaxSize(),
+    Box(modifier = Modifier.fillMaxSize()) {
+        val scrollBehavior = MiuixScrollBehavior()
+        Scaffold(
+        modifier = modifier.fillMaxSize().nestedScroll(scrollBehavior.nestedScrollConnection),
         topBar = {
-            BlurredBar(backdrop = backdrop, style = topBarBlurStyle) {
-                SmallTopAppBar(
+            JmxGlassTopBar(
+                    scrollBehavior = scrollBehavior,
                     title = kind.title,
                     subtitle = if (weekly != null) weekState.week?.title?.takeIf(String::isNotBlank) ?: weekState.week?.time.orEmpty() else category.title + " · 观看排行",
-                    color = if (backdrop != null) Color.Transparent else MiuixTheme.colorScheme.surface,
-                    navigationIcon = { IconButton(onClick = onBack) { Icon(MiuixIcons.Back, contentDescription = "返回", tint = MiuixTheme.colorScheme.onSurface) } },
+                    backdrop = backdrop,
+                    navigationIcon = { GlassIconButton(onClick = onBack) { Icon(MiuixIcons.Back, contentDescription = "返回", tint = MiuixTheme.colorScheme.onSurface) } },
                     actions = {
                         if (weekly != null) {
-                            WindowIconDropdownMenu(
-                                entry = DropdownEntry(items = weekState.catalog?.categories.orEmpty().map { item ->
-                                    DropdownItem(
-                                        text = item.title?.takeIf(String::isNotBlank) ?: item.time?.takeIf(String::isNotBlank) ?: "第 ${item.id} 期",
-                                        selected = item.id == weekState.weekId,
-                                        summary = item.time?.takeIf { it.isNotBlank() && it != item.title },
-                                        onClick = { weekly.selectWeek(item.id) },
-                                    )
-                                }),
-                                maxHeight = menuHeight,
-                                enabled = weekState.catalog?.categories?.isNotEmpty() == true,
-                                minHeight = 44.dp,
-                                minWidth = 68.dp,
+                            GlassIconButton(
+                                onClick = { if (weekState.catalog?.categories?.isNotEmpty() == true) weekMenuShow = !weekMenuShow },
+                                modifier = Modifier.glassPopupAnchor(
+                                    anchor = weekMenuAnchor,
+                                    cornerRadius = GlassTopAppBarDefaults.ButtonSize / 2,
+                                    floating = true,
+                                ),
                             ) {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Icon(MiuixIcons.Notes, contentDescription = "选择期刊", tint = MiuixTheme.colorScheme.onSurface, modifier = Modifier.size(20.dp))
-                                    Text("期刊", style = MiuixTheme.textStyles.footnote1)
-                                }
+                                Icon(
+                                    MiuixIcons.Notes,
+                                    contentDescription = "选择期刊",
+                                    tint = MiuixTheme.colorScheme.onSurface,
+                                    modifier = Modifier.size(20.dp).glassPopupAnchorContent(weekMenuAnchor),
+                                )
                             }
                         } else {
-                            WindowIconDropdownMenu(
-                                entry = DropdownEntry(items = rankingCategories.map { item ->
-                                    DropdownItem(item.title, selected = item.id == category.id, onClick = { selectRanking(nextCategory = item.id) })
-                                }),
-                                maxHeight = menuHeight,
-                                minHeight = 44.dp,
-                                minWidth = 68.dp,
+                            GlassIconButton(
+                                onClick = { categoryMenuShow = !categoryMenuShow },
+                                modifier = Modifier.glassPopupAnchor(
+                                    anchor = categoryMenuAnchor,
+                                    cornerRadius = GlassTopAppBarDefaults.ButtonSize / 2,
+                                    floating = true,
+                                ),
                             ) {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Icon(MiuixIcons.Filter, contentDescription = "选择排行分类：${category.title}", tint = MiuixTheme.colorScheme.onSurface, modifier = Modifier.size(20.dp))
-                                    Text("分类", style = MiuixTheme.textStyles.footnote1)
-                                }
+                                Icon(
+                                    MiuixIcons.Filter,
+                                    contentDescription = "选择排行分类",
+                                    tint = MiuixTheme.colorScheme.onSurface,
+                                    modifier = Modifier.size(20.dp).glassPopupAnchorContent(categoryMenuAnchor),
+                                )
                             }
                         }
                     },
@@ -157,18 +172,28 @@ internal fun DiscoveryScreen(
                         Box(Modifier.fillMaxWidth().heightIn(min = 58.dp)) {
                             if (weekly != null) {
                                 val types = weekState.catalog?.types.orEmpty()
-                                BlurTabRow(
+                                dev.jmx.client.effect.glass.JmxGlassScrollableTabRow(
                                     tabs = types.map { it.displayTitle() },
                                     selectedIndex = types.indexOfFirst { it.id == weekState.typeId }.coerceAtLeast(0),
-                                    onTabSelected = { weekly.selectType(types[it].id) },
+                                    onSelect = { weekly.selectType(types[it].id) },
+                                    backdrop = backdrop,
+                                    contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 10.dp),
                                 )
                             } else {
-                                BlurTabRow(RankingPeriod.entries.map { it.title }, period.ordinal, { selectRanking(nextPeriod = RankingPeriod.entries[it]) })
+                                // 排行周期固定 4 个短标签：等宽玻璃标签行铺满，对齐 VNDB 资料库的用法。
+                                GlassTabRow(
+                                    tabs = RankingPeriod.entries.map { it.title },
+                                    selectedIndex = period.ordinal,
+                                    onSelect = { selectRanking(nextPeriod = RankingPeriod.entries[it]) },
+                                    backdrop = backdrop,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(start = 12.dp, end = 12.dp, bottom = 10.dp),
+                                )
                             }
                         }
                     },
                 )
-            }
         },
     ) { padding ->
         // Miuix deliberately consumes nested scroll while refreshing. An OUTER Compose gesture
@@ -236,6 +261,38 @@ internal fun DiscoveryScreen(
                     }
                 }
             }
+        }
+    }
+        // 玻璃下拉弹窗宿主：与顶栏 anchor 按钮同处一个根级 BoxScope。
+        if (weekly != null) {
+            GlassIconDropdownMenu(
+                show = weekMenuShow,
+                onDismissRequest = { weekMenuShow = false },
+                anchor = weekMenuAnchor,
+                anchorContent = { Icon(MiuixIcons.Notes, contentDescription = null, modifier = Modifier.size(20.dp)) },
+                entries = listOf(DropdownEntry(items = weekState.catalog?.categories.orEmpty().map { item ->
+                    DropdownItem(
+                        text = item.title?.takeIf(String::isNotBlank) ?: item.time?.takeIf(String::isNotBlank) ?: "第 " + item.id + " 期",
+                        selected = item.id == weekState.weekId,
+                        summary = item.time?.takeIf { it.isNotBlank() && it != item.title },
+                        onClick = { weekly.selectWeek(item.id) },
+                    )
+                })),
+                backdrop = backdrop,
+                sizing = GlassPopupSizing(maxHeight = menuHeight),
+            )
+        } else {
+            GlassIconDropdownMenu(
+                show = categoryMenuShow,
+                onDismissRequest = { categoryMenuShow = false },
+                anchor = categoryMenuAnchor,
+                anchorContent = { Icon(MiuixIcons.Filter, contentDescription = null, modifier = Modifier.size(20.dp)) },
+                entries = listOf(DropdownEntry(items = rankingCategories.map { item ->
+                    DropdownItem(item.title, selected = item.id == category.id, onClick = { selectRanking(nextCategory = item.id) })
+                })),
+                backdrop = backdrop,
+                sizing = GlassPopupSizing(maxHeight = menuHeight),
+            )
         }
     }
 }

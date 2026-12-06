@@ -42,6 +42,8 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -69,6 +71,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.github.houbb.opencc4j.util.ZhConverterUtil
 import dev.jmx.client.core.api.AlbumDetail
+import dev.jmx.client.effect.rememberBarBackdrop
+import dev.jmx.client.effect.glass.JmxGlassSearchOverlayDefaults
 import dev.jmx.client.core.api.SearchQueryComposer
 import dev.jmx.client.core.protocol.JmxMagicConstants
 import dev.jmx.client.core.runtime.publicRead
@@ -100,8 +104,19 @@ import top.yukonga.miuix.kmp.icon.basic.Search
 import top.yukonga.miuix.kmp.icon.extended.Delete
 import top.yukonga.miuix.kmp.icon.extended.Filter
 import top.yukonga.miuix.kmp.icon.extended.Sort
+import dev.jmx.client.effect.glass.JmxGlassTopBar
+import top.yukonga.miuix.kmp.glass.GlassIconButton
+import top.yukonga.miuix.kmp.icon.extended.Close
+import top.yukonga.miuix.kmp.icon.extended.Ok
+import top.yukonga.miuix.kmp.glass.GlassIconDropdownMenu
+import top.yukonga.miuix.kmp.glass.GlassPopupSizing
+import top.yukonga.miuix.kmp.glass.glassPopupAnchor
+import top.yukonga.miuix.kmp.glass.glassPopupAnchorContent
+import top.yukonga.miuix.kmp.glass.rememberGlassPopupAnchor
 import top.yukonga.miuix.kmp.menu.WindowIconDropdownMenu
 import top.yukonga.miuix.kmp.theme.MiuixTheme
+import top.yukonga.miuix.kmp.glass.GlassBottomSheet
+import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.window.WindowDialog
 
 private val SEARCH_FILTER_SAVER = listSaver<SearchTagFilter, String>(
@@ -114,34 +129,28 @@ private val SEARCH_FILTER_SAVER = listSaver<SearchTagFilter, String>(
 )
 
 @Composable
-internal fun ComicSearchScreen(
+internal fun ComicSearchOverlayContent(
+    queryState: TextFieldState,
+    gridState: LazyGridState,
     homeRepository: HomeRepository,
-    initialQuery: String? = null,
     manageSystemBar: Boolean = true,
     liftedAlbumId: String?,
-    onDismiss: () -> Unit,
     onAlbumSelected: (HomeAlbum, Rect?) -> Unit,
-    transitionProgress: () -> Float = { 1f },
 ) {
     val context = LocalContext.current
-    val focusManager = LocalFocusManager.current
-    val keyboardController = LocalSoftwareKeyboardController.current
     val repository = remember(homeRepository) { ComicSearchRepository(homeRepository) }
     val historyStore = remember(context) { SearchHistoryStore(context) }
     val statusBarPadding = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-    var query by rememberSaveable { mutableStateOf("") }
-    var submittedQuery by rememberSaveable { mutableStateOf<String?>(null) }
     val requestEpoch = remember(repository) { SearchRequestEpoch() }
-    val searchGridState = rememberLazyGridState()
     DisposableEffect(requestEpoch) { onDispose { requestEpoch.advance() } }
     val submission = remember(requestEpoch) { SearchSubmissionState(requestEpoch) }
     var history by remember(historyStore) { mutableStateOf(historyStore.load()) }
     var deletingHistory by rememberSaveable { mutableStateOf(false) }
     var confirmClearHistory by rememberSaveable { mutableStateOf(false) }
-    var initialQueryConsumed by rememberSaveable(initialQuery) { mutableStateOf(false) }
-    var inputEnabled by rememberSaveable(initialQuery) { mutableStateOf(initialQuery.isNullOrBlank()) }
-    var inputMode by rememberSaveable(initialQuery) { mutableStateOf(initialQuery.isNullOrBlank()) }
     var searchOrder by rememberSaveable { mutableStateOf(ComicSearchOrder.LATEST) }
+    // OS4 玻璃排序菜单：anchor 贯穿控制行按钮与内容层根部的弹窗宿主。
+    val sortMenuAnchor = rememberGlassPopupAnchor()
+    var sortMenuShow by remember { mutableStateOf(false) }
     var tagFilter by rememberSaveable(stateSaver = SEARCH_FILTER_SAVER) { mutableStateOf(SearchTagFilter()) }
     var showTagFilter by remember { mutableStateOf(false) }
     val tagStore = remember(context) { SearchTagStore(context) }
@@ -160,66 +169,44 @@ internal fun ComicSearchScreen(
         onDispose { window.setSoftInputMode(previousSoftInputMode) }
     }
 
-    fun dismissSearch() {
-        submission.reset()
-        focusManager.clearFocus(force = true)
-        keyboardController?.hide()
-        onDismiss()
+    val query = queryState.text.toString()
+    val trimmedQuery = query.trim()
+    // 空白查询且未开标签过滤时展示历史面板；其余情况（有词、或仅标签过滤）都走结果流。
+    val historyMode = trimmedQuery.isEmpty() && !tagFilter.enabled
+
+    // 输入即搜（对齐 VNDB 的 GlassSearchOverlay 交互）：查询/排序/过滤变化后防抖提交，
+    // 进行中的旧请求由 epoch 机制作废。覆盖层刚展开（含详情页注入的预填查询）立即搜索，不等防抖。
+    var firstSearchArmed by remember { mutableStateOf(true) }
+    // remember 不跨现场恢复：首轮搜索不重置滚动——首次打开时列表本就在顶部，
+    // 恢复现场后的重载则必须保住 rememberLazyGridState 还原出的滚动位置。
+    var skipFirstScrollReset by remember { mutableStateOf(true) }
+    LaunchedEffect(trimmedQuery, searchOrder, tagFilter, submission) {
+        val immediate = firstSearchArmed && (trimmedQuery.isNotEmpty() || tagFilter.enabled)
+        firstSearchArmed = false
+        if (trimmedQuery.isEmpty() && !tagFilter.enabled) {
+            submission.reset()
+            return@LaunchedEffect
+        }
+        if (!immediate) delay(SEARCH_DEBOUNCE_MILLIS)
+        if (!skipFirstScrollReset) gridState.requestScrollToItem(0)
+        skipFirstScrollReset = false
+        submission.begin(trimmedQuery, searchOrder, tagFilter)
     }
 
-    fun cancelInputMode() {
-        focusManager.clearFocus(force = true)
-        keyboardController?.hide()
-        deletingHistory = false
-        if (submittedQuery == null) {
-            dismissSearch()
-        } else {
-            query = submittedQuery.orEmpty()
-            inputMode = false
-        }
+    // 输入变化即退出历史编辑态（对齐旧版输入框行为）。
+    LaunchedEffect(query) {
+        if (deletingHistory) deletingHistory = false
     }
 
     fun openAlbum(album: HomeAlbum, sourceBounds: Rect?) {
-        focusManager.clearFocus(force = true)
-        keyboardController?.hide()
-        onAlbumSelected(album, sourceBounds)
-    }
-
-    fun beginSearch(resetScroll: Boolean = true) {
-        if (submittedQuery == null && !tagFilter.enabled) {
-            submission.reset()
-            inputMode = true
-            return
+        // 打开结果时才把产生这批结果的关键词计入历史：输入即搜会产生大量中间态查询，
+        // 只有用户真正点进去的那次才算一次"搜索"。纯标签过滤（无关键词）不入历史。
+        val resultQuery = (submission.state as? ComicSearchUiState.Content)?.query?.trim().orEmpty()
+        if (resultQuery.isNotEmpty()) {
+            history = historyStore.record(history, resultQuery)
         }
-        submission.begin(submittedQuery.orEmpty(), searchOrder, tagFilter)
-        if (resetScroll) searchGridState.requestScrollToItem(0)
-    }
-
-    fun submitSearch(value: String) {
-        val normalizedQuery = value.trim()
-        if (normalizedQuery.isEmpty()) return
-        focusManager.clearFocus(force = true)
-        keyboardController?.hide()
-        query = normalizedQuery
-        history = historyStore.record(history, normalizedQuery)
         deletingHistory = false
-        submittedQuery = normalizedQuery
-        inputMode = false
-        beginSearch()
-    }
-
-    LaunchedEffect(initialQuery, submission) {
-        val value = initialQuery?.trim().orEmpty()
-        if (!initialQueryConsumed && value.isNotEmpty()) {
-            initialQueryConsumed = true
-            submitSearch(value)
-        } else if (submission.request == null) {
-            beginSearch(resetScroll = false)
-        }
-        if (!inputEnabled) {
-            delay(INITIAL_SEARCH_FOCUS_GUARD_MILLIS)
-            inputEnabled = true
-        }
+        onAlbumSelected(album, sourceBounds)
     }
 
     val pendingRequest = submission.request
@@ -280,143 +267,97 @@ internal fun ComicSearchScreen(
         }
     }
 
-    fun handleBack() {
-        when {
-            deletingHistory -> deletingHistory = false
-            inputMode -> cancelInputMode()
-            else -> dismissSearch()
-        }
-    }
-    BackHandler(onBack = ::handleBack)
-    SearchBar(
-        inputField = {
-            InputField(
-                query = query,
-                onQueryChange = {
-                    query = it
-                    if (deletingHistory) deletingHistory = false
-                },
-                onSearch = ::submitSearch,
-                enabled = inputEnabled,
-                leadingIcon = {
-                    Icon(
-                        imageVector = MiuixIcons.Basic.Search,
-                        contentDescription = "执行搜索",
-                        tint = MiuixTheme.colorScheme.onSurfaceContainerHigh,
-                        modifier = Modifier
-                            .size(44.dp)
-                            .clickable(onClick = { submitSearch(query) })
-                            .padding(start = 16.dp, end = 8.dp),
-                    )
-                },
-                expanded = inputMode,
-                onExpandedChange = { expanded ->
-                    if (expanded) inputMode = true else cancelInputMode()
-                },
-                label = "搜索标题、标签或JM车号",
-                modifier = Modifier.fillMaxWidth(),
-            )
-        },
-        expanded = true,
-        onExpandedChange = { if (!it) handleBack() },
-        outsideEndAction = {
-            Box(Modifier.width(112.dp).height(44.dp), contentAlignment = Alignment.CenterEnd) {
-                AnimatedContent(
-                    targetState = inputMode,
-                    transitionSpec = {
-                        ((fadeIn(tween(180)) + slideInHorizontally { it / 3 }) togetherWith
-                            (fadeOut(tween(120)) + slideOutHorizontally { it / 3 })).using(null)
-                    },
-                    modifier = Modifier.fillMaxSize(),
-                    contentAlignment = Alignment.CenterEnd,
-                    label = "SearchEndAction",
-                ) { editing ->
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (SEARCH_TAG_FILTER_UI_ENABLED) {
-                            SearchTagFilterButton(
-                                activeCount = tagFilter.activeCount,
-                                onClick = { showTagFilter = true },
-                            )
-                        }
-                        if (editing) {
-                            QuietTextAction("取消", ::cancelInputMode, modifier = Modifier.padding(end = 4.dp), emphasized = true)
-                        } else {
-                            SearchOrderDropdown(
-                                selected = searchOrder,
-                                onSelected = { order ->
-                                    if (order != searchOrder) {
-                                        searchOrder = order
-                                        beginSearch()
-                                    }
-                                },
-                            )
-                        }
-                    }
-                }
-            }
-        },
-        modifier = Modifier
-            .fillMaxSize()
-            .background(MiuixTheme.colorScheme.surface)
-            .imePadding()
-            .padding(top = statusBarPadding)
-            .graphicsLayer { translationY = -24.dp.toPx() * (1f - transitionProgress()) },
+    // 历史编辑态下返回先退出编辑；覆盖层自身的返回处理是关闭整个搜索。
+    BackHandler(enabled = deletingHistory) { deletingHistory = false }
+
+    val searchContentTop = statusBarPadding + JmxGlassSearchOverlayDefaults.BarHeight +
+        JmxGlassSearchOverlayDefaults.VerticalPadding * 2 + 8.dp
+
+    // GlassBottomSheet/玻璃弹窗经 composition local 挂在最近一层 Scaffold 上，
+    // 而搜索浮层本身是脱离 Scaffold 的全屏 overlay，必须自备一层透明宿主。
+    top.yukonga.miuix.kmp.basic.Scaffold(
+        modifier = Modifier.fillMaxSize(),
+        containerColor = androidx.compose.ui.graphics.Color.Transparent,
     ) {
-        Box(
+    val sheetBackdrop = rememberBarBackdrop()
+    Box(modifier = Modifier.fillMaxSize()) {
+    Column(Modifier.fillMaxSize().then(if (sheetBackdrop != null) Modifier.layerBackdrop(sheetBackdrop) else Modifier)) {
+        Spacer(Modifier.height(searchContentTop))
+        // 控制行：排序 + 标签过滤，对齐 VNDB 搜索浮层结果区上方的筛选行。
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .weight(1f)
-                .background(MiuixTheme.colorScheme.surface),
+                .padding(start = 16.dp, end = 8.dp),
+            horizontalArrangement = Arrangement.End,
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            AnimatedContent(
-                targetState = inputMode,
-                transitionSpec = {
-                    ((fadeIn(tween(190)) + slideInHorizontally { if (targetState) -it / 8 else it / 8 }) togetherWith
-                        (fadeOut(tween(130)) + slideOutHorizontally { if (targetState) it / 8 else -it / 8 })).using(null)
-                },
-                modifier = Modifier.fillMaxSize(),
-                contentAlignment = Alignment.TopStart,
-                label = "SearchModeContent",
-            ) { editing ->
-                if (editing) {
-                    SearchHistoryPanel(
-                        history = history,
-                        filterQuery = query,
-                        editing = deletingHistory,
-                        onEditingChange = { editing ->
-                            focusManager.clearFocus(force = true)
-                            keyboardController?.hide()
-                            deletingHistory = editing
-                        },
-                        onSelected = ::submitSearch,
-                        onDelete = { historyQuery ->
-                            history = historyStore.remove(history, historyQuery)
-                            if (history.isEmpty()) deletingHistory = false
-                        },
-                        onClearAll = { confirmClearHistory = true },
+            if (!historyMode) {
+                GlassIconButton(
+                    onClick = { sortMenuShow = !sortMenuShow },
+                    modifier = Modifier.glassPopupAnchor(
+                        anchor = sortMenuAnchor,
+                        cornerRadius = 22.dp,
+                        floating = true,
+                    ),
+                ) {
+                    Icon(
+                        MiuixIcons.Sort,
+                        contentDescription = "结果排序：" + searchOrder.label,
+                        modifier = Modifier.size(20.dp).glassPopupAnchorContent(sortMenuAnchor),
+                        tint = MiuixTheme.colorScheme.onSurfaceVariantActions,
                     )
-                } else {
-                    when (val current = submission.state) {
-                        ComicSearchUiState.Idle -> SearchMessage("输入关键词后执行搜索")
-                        ComicSearchUiState.Loading -> SearchLoading()
-                        is ComicSearchUiState.Empty -> SearchMessage("未找到“${current.query}”相关漫画")
-                        is ComicSearchUiState.Error -> SearchError(
-                            message = current.message,
-                            onRetry = { beginSearch() },
+                }
+            }
+            if (SEARCH_TAG_FILTER_UI_ENABLED) {
+                SearchTagFilterButton(
+                    activeCount = tagFilter.activeCount,
+                    onClick = { showTagFilter = true },
+                )
+            }
+        }
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+        ) {
+            if (historyMode) {
+                SearchHistoryPanel(
+                    history = history,
+                    filterQuery = query,
+                    editing = deletingHistory,
+                    onEditingChange = { editing -> deletingHistory = editing },
+                    // 点选历史 = 回填输入框，防抖流自动发起搜索。
+                    onSelected = { selected -> queryState.setTextAndPlaceCursorAtEnd(selected) },
+                    onDelete = { historyQuery ->
+                        history = historyStore.remove(history, historyQuery)
+                        if (history.isEmpty()) deletingHistory = false
+                    },
+                    onClearAll = { confirmClearHistory = true },
+                )
+            } else {
+                when (val current = submission.state) {
+                    ComicSearchUiState.Idle -> SearchLoading()
+                    ComicSearchUiState.Loading -> SearchLoading()
+                    is ComicSearchUiState.Empty -> SearchMessage("未找到“${current.query}”相关漫画")
+                    is ComicSearchUiState.Error -> SearchError(
+                        message = current.message,
+                        onRetry = {
+                            gridState.requestScrollToItem(0)
+                            submission.begin(trimmedQuery, searchOrder, tagFilter)
+                        },
+                    )
+                    is ComicSearchUiState.Content -> key(
+                        current.query,
+                        current.order,
+                        current.tagFilter,
+                    ) {
+                        SearchResultGrid(
+                            content = current,
+                            gridState = gridState,
+                            liftedAlbumId = liftedAlbumId,
+                            onLoadMore = ::loadMore,
+                            onAlbumSelected = { album, bounds -> openAlbum(album, bounds) },
                         )
-                        is ComicSearchUiState.Content -> key(
-                            current.query,
-                            current.order,
-                            current.tagFilter,
-                        ) {
-                            SearchResultGrid(
-                                content = current,
-                                gridState = searchGridState,
-                                liftedAlbumId = liftedAlbumId,
-                                onLoadMore = ::loadMore,
-                                onAlbumSelected = { album, bounds -> openAlbum(album, bounds) },
-                            )
-                        }
                     }
                 }
             }
@@ -453,6 +394,7 @@ internal fun ComicSearchScreen(
 
     if (SEARCH_TAG_FILTER_UI_ENABLED && showTagFilter) {
         SearchTagFilterDialog(
+            backdrop = sheetBackdrop,
             filter = tagFilter,
             builtInTags = DEFAULT_SEARCH_TAGS,
             userTags = userTags,
@@ -467,19 +409,33 @@ internal fun ComicSearchScreen(
             onApply = { selected ->
                 tagFilter = selected
                 showTagFilter = false
-                // 应用过滤后重新发起首页搜索：既有关键词、或仅标签过滤，都需要刷新。
-                if (submittedQuery != null || selected.enabled) {
-                    focusManager.clearFocus(force = true)
-                    keyboardController?.hide()
-                    deletingHistory = false
-                    inputMode = false
-                    beginSearch()
-                }
+                deletingHistory = false
+                // 重新搜索由防抖流自动感知 tagFilter 变化触发，无需手动提交。
             },
             onDismiss = { showTagFilter = false },
         )
     }
+        // 玻璃排序弹窗宿主：与控制行 anchor 按钮同处一个 BoxScope。
+        GlassIconDropdownMenu(
+            show = sortMenuShow,
+            onDismissRequest = { sortMenuShow = false },
+            anchor = sortMenuAnchor,
+            anchorContent = { Icon(MiuixIcons.Sort, contentDescription = null, modifier = Modifier.size(20.dp)) },
+            entries = listOf(DropdownEntry(items = ComicSearchOrder.entries.map { order ->
+                DropdownItem(
+                    text = order.label,
+                    selected = order == searchOrder,
+                    onClick = { searchOrder = order },
+                )
+            })),
+            backdrop = null,
+            sizing = GlassPopupSizing(),
+        )
+    }
+    }
 }
+
+private const val SEARCH_DEBOUNCE_MILLIS = 600L
 
 private const val SEARCH_TAG_FILTER_UI_ENABLED = true
 
@@ -529,6 +485,7 @@ private fun SearchTagFilterButton(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SearchTagFilterDialog(
+    backdrop: top.yukonga.miuix.kmp.blur.Backdrop?,
     filter: SearchTagFilter,
     builtInTags: List<String>,
     userTags: List<String>,
@@ -575,19 +532,48 @@ private fun SearchTagFilterDialog(
     val includeCount = working.normalizedIncludeTags.size
     val excludeCount = working.normalizedExcludeTags.size
 
-    WindowDialog(
+    GlassBottomSheet(
         show = true,
-        title = "标签过滤",
-        summary = if (!working.enabled) {
-            "点按标签切换：包含 → 排除 → 取消"
-        } else {
-            buildList {
-                if (includeCount > 0) add("包含 $includeCount")
-                if (excludeCount > 0) add("排除 $excludeCount")
-            }.joinToString(" · ")
-        },
         onDismissRequest = onDismiss,
+        backdrop = backdrop,
+        title = "标签过滤",
+        // 搜索浮层不在 Scaffold 内：就近内联渲染，宿主是全屏 Box。
+        renderInRootScaffold = false,
+        startAction = {
+            GlassIconButton(
+                onClick = { if (working.enabled) working = SearchTagFilter.EMPTY },
+                surfaceAlpha = if (working.enabled) 1f else 0.38f,
+            ) {
+                Icon(
+                    imageVector = MiuixIcons.Close,
+                    contentDescription = "清除全部条件",
+                    tint = MiuixTheme.colorScheme.onSurface,
+                )
+            }
+        },
+        endAction = {
+            GlassIconButton(onClick = { onApply(working) }) {
+                Icon(
+                    imageVector = MiuixIcons.Ok,
+                    contentDescription = "应用过滤",
+                    tint = MiuixTheme.colorScheme.onSurface,
+                )
+            }
+        },
     ) {
+        Text(
+            text = if (!working.enabled) {
+                "点按标签切换：包含 → 排除 → 取消"
+            } else {
+                buildList {
+                    if (includeCount > 0) add("包含 $includeCount")
+                    if (excludeCount > 0) add("排除 $excludeCount")
+                }.joinToString(" · ")
+            },
+            style = MiuixTheme.textStyles.footnote1,
+            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+        )
+        Spacer(modifier = Modifier.height(10.dp))
         // 已选条件常驻显示：状态不藏在点击循环里，点一下即可直接移除该条件。
         if (working.enabled) {
             Text(
@@ -693,23 +679,7 @@ private fun SearchTagFilterDialog(
                 }
             }
         }
-        Spacer(modifier = Modifier.height(12.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            TextButton(
-                text = "清除",
-                enabled = working.enabled,
-                onClick = { working = SearchTagFilter.EMPTY },
-            )
-            TextButton(
-                text = "应用",
-                onClick = { onApply(working) },
-                colors = ButtonDefaults.textButtonColorsPrimary(),
-            )
-        }
+        Spacer(modifier = Modifier.height(28.dp))
     }
 }
 
@@ -734,28 +704,6 @@ private fun SearchTagChip(
                 style = MiuixTheme.textStyles.footnote1,
                 color = onContainer,
             )
-        }
-    }
-}
-
-@Composable
-private fun SearchOrderDropdown(
-    selected: ComicSearchOrder,
-    onSelected: (ComicSearchOrder) -> Unit,
-) {
-    val entry = DropdownEntry(
-        items = ComicSearchOrder.entries.map { order ->
-            DropdownItem(
-                text = order.label,
-                selected = order == selected,
-                onClick = { onSelected(order) },
-            )
-        },
-    )
-    WindowIconDropdownMenu(entry = entry, minWidth = 68.dp, minHeight = 44.dp) {
-        Row(Modifier.padding(end = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            Icon(MiuixIcons.Sort, contentDescription = "结果排序：${selected.label}", modifier = Modifier.size(20.dp), tint = MiuixTheme.colorScheme.onSurfaceVariantActions)
-            Text(selected.label, color = MiuixTheme.colorScheme.onSurfaceVariantActions, style = MiuixTheme.textStyles.footnote1)
         }
     }
 }

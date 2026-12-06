@@ -1,5 +1,6 @@
 package dev.jmx.client
 
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
@@ -16,6 +17,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -65,9 +67,11 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -1630,6 +1634,7 @@ private fun DetailLabels(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun CommentCard(
     comment: CommentItem,
@@ -1640,6 +1645,17 @@ private fun CommentCard(
         targetValue = if (repliesExpanded) 180f else 0f,
         label = "CommentReplyArrow",
     )
+    val clipboard = LocalClipboardManager.current
+    val haptics = LocalHapticFeedback.current
+    val context = LocalContext.current
+    // 长按复制：评论区的外语评论不好手动敲出来，复制是刚需（issue #30）。
+    // 用户名与内容都支持；空文本（如匿名兜底名）不复制，避免复制出"匿名用户"。
+    fun copyText(text: String) {
+        if (text.isBlank()) return
+        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+        clipboard.setText(AnnotatedString(text))
+        Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show()
+    }
     Card(
         modifier = Modifier.fillMaxWidth(),
         cornerRadius = 8.dp,
@@ -1652,7 +1668,10 @@ private fun CommentCard(
         ) {
             Text(
                 text = comment.username?.takeIf { it.isNotBlank() } ?: "匿名用户",
-                modifier = Modifier.clickable { onReply(comment) },
+                modifier = Modifier.combinedClickable(
+                    onClick = { onReply(comment) },
+                    onLongClick = { copyText(comment.username.orEmpty()) },
+                ),
                 style = MiuixTheme.textStyles.body2,
                 fontWeight = FontWeight.SemiBold,
                 color = MiuixTheme.colorScheme.onSurface,
@@ -1668,7 +1687,10 @@ private fun CommentCard(
         Spacer(modifier = Modifier.height(8.dp))
         Text(
             text = comment.content?.decodeHtml()?.trim().orEmpty().ifBlank { "评论内容为空" },
-            modifier = Modifier.clickable { onReply(comment) },
+            modifier = Modifier.combinedClickable(
+                onClick = { onReply(comment) },
+                onLongClick = { copyText(comment.content?.decodeHtml()?.trim().orEmpty()) },
+            ),
             style = MiuixTheme.textStyles.body2,
             color = MiuixTheme.colorScheme.onSurface,
         )
@@ -1701,16 +1723,18 @@ private fun CommentCard(
                 enter = expandVertically(animationSpec = tween(260)) + fadeIn(tween(180)),
                 exit = shrinkVertically(animationSpec = tween(210)) + fadeOut(tween(120)),
             ) {
-                CommentReplies(replies = comment.replies, onReply = onReply)
+                CommentReplies(replies = comment.replies, onReply = onReply, onCopy = ::copyText)
             }
         }
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun CommentReplies(
     replies: List<CommentItem>,
     onReply: (CommentItem) -> Unit,
+    onCopy: (String) -> Unit,
 ) {
     val railColor = MiuixTheme.colorScheme.primaryContainer
     Column(
@@ -1730,7 +1754,10 @@ private fun CommentReplies(
     ) {
         replies.forEach { reply ->
             Column(
-                modifier = Modifier.clickable { onReply(reply) },
+                modifier = Modifier.combinedClickable(
+                    onClick = { onReply(reply) },
+                    onLongClick = { onCopy(reply.content?.decodeHtml()?.trim().orEmpty()) },
+                ),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 Row(
@@ -1740,6 +1767,10 @@ private fun CommentReplies(
                 ) {
                     Text(
                         text = reply.username?.takeIf(String::isNotBlank) ?: "匿名用户",
+                        modifier = Modifier.combinedClickable(
+                            onClick = { onReply(reply) },
+                            onLongClick = { onCopy(reply.username.orEmpty()) },
+                        ),
                         style = MiuixTheme.textStyles.footnote1,
                         fontWeight = FontWeight.SemiBold,
                         color = MiuixTheme.colorScheme.primary,
@@ -1754,6 +1785,10 @@ private fun CommentReplies(
                 }
                 Text(
                     text = reply.content?.decodeHtml()?.trim().orEmpty().ifBlank { "回复内容为空" },
+                    modifier = Modifier.combinedClickable(
+                        onClick = { onReply(reply) },
+                        onLongClick = { onCopy(reply.content?.decodeHtml()?.trim().orEmpty()) },
+                    ),
                     style = MiuixTheme.textStyles.body2,
                     color = MiuixTheme.colorScheme.onSurface,
                 )
