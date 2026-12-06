@@ -50,6 +50,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerState
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
@@ -150,6 +153,7 @@ import kotlin.math.abs
 import kotlin.math.min
 import kotlin.math.roundToInt
 import top.yukonga.miuix.kmp.basic.BasicComponent
+import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.CircularProgressIndicator
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.IconButton
@@ -170,6 +174,7 @@ import top.yukonga.miuix.kmp.icon.extended.Refresh
 import top.yukonga.miuix.kmp.icon.extended.Settings
 import top.yukonga.miuix.kmp.icon.extended.VolumeUp
 import top.yukonga.miuix.kmp.overlay.OverlayBottomSheet
+import top.yukonga.miuix.kmp.preference.RadioButtonPreference
 import top.yukonga.miuix.kmp.preference.SwitchPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
@@ -295,6 +300,12 @@ private fun ComicReaderContent(
     val listState = key(selectedChapter.id) {
         rememberLazyListState(initialFirstVisibleItemIndex = initialPageForChapter)
     }
+    val pages = (chapterState as? ReaderChapterState.Content)?.pages.orEmpty()
+    // 相片式翻页（PHOTO 模式）的分页器。与 listState 一样按章节重建，
+    // pageCount 随加载结果变化；两种模式共用同一个 currentPageIndex，切换样式时位置不丢。
+    val pagerState = key(selectedChapter.id) {
+        rememberPagerState(initialPage = initialPageForChapter.coerceAtLeast(0)) { pages.size }
+    }
     val coroutineScope = rememberCoroutineScope()
     val settingsStore = remember(context) { ReaderSettingsStore(context) }
     var settings by remember { mutableStateOf(settingsStore.load()) }
@@ -394,14 +405,15 @@ private fun ComicReaderContent(
             }.coerceIn(loadedState.pages.indices)
             chapterLanding = ReaderChapterLanding.INITIAL
             currentPageIndex = landingPage
-            listState.scrollToReaderPage(landingPage)
+            when (settings.pageMode) {
+                ReaderPageMode.PHOTO -> pagerState.scrollToPage(landingPage)
+                ReaderPageMode.CONTINUOUS -> listState.scrollToReaderPage(landingPage)
+            }
             initialProgressConsumed = true
         }
     }
 
-    val pages = (chapterState as? ReaderChapterState.Content)?.pages.orEmpty()
     val latestOnProgress by rememberUpdatedState(onProgress)
-
     fun reportProgress() {
         if (pages.isEmpty()) return
         latestOnProgress(
@@ -420,8 +432,25 @@ private fun ComicReaderContent(
         onBack()
     }
 
-    LaunchedEffect(listState, pages) {
-        if (pages.isEmpty()) return@LaunchedEffect
+    // 切换翻页样式时把新激活的滚动容器带到当前页：两种模式各自持有滚动状态，
+    // 不同步的话切过去会落在上次那一处旧位置。放在两条页码追踪流之前声明：
+    // 切换瞬间追踪流会用旧布局先发一次页码，同步先读走真值才不会被它覆盖。
+    // 只在样式真正变化时执行，不抢换章落点（落点由上面的加载 effect 负责）。
+    var syncedPageMode by remember { mutableStateOf(settings.pageMode) }
+    LaunchedEffect(settings.pageMode, pages.size) {
+        if (pages.isEmpty() || settings.pageMode == syncedPageMode) return@LaunchedEffect
+        syncedPageMode = settings.pageMode
+        val target = currentPageIndex.coerceIn(pages.indices)
+        when (settings.pageMode) {
+            ReaderPageMode.PHOTO -> pagerState.scrollToPage(target)
+            ReaderPageMode.CONTINUOUS -> listState.scrollToReaderPage(target)
+        }
+    }
+
+    // 连续滚动的页码追踪：以"占视口最多的那一页"为准。相片式翻页下列表不参与组合，
+    // layoutInfo 恒为空会让这条流把页码打回 0，必须按模式门控。
+    LaunchedEffect(listState, pages, settings.pageMode) {
+        if (pages.isEmpty() || settings.pageMode != ReaderPageMode.CONTINUOUS) return@LaunchedEffect
         snapshotFlow {
             selectCurrentReaderPage(
                 visiblePages = listState.layoutInfo.visibleItemsInfo.map {
@@ -431,6 +460,15 @@ private fun ComicReaderContent(
                 viewportEnd = listState.layoutInfo.viewportEndOffset,
             )
         }.distinctUntilChanged().collect { index ->
+            currentPageIndex = index.coerceIn(pages.indices)
+        }
+    }
+
+    // 相片式翻页的页码追踪：分页器落定到哪一页，当前页就是哪一页。
+    // 连续滚动模式下分页器不参与滚动，这条流静默，不会与上面的列表追踪打架。
+    LaunchedEffect(pagerState, pages, settings.pageMode) {
+        if (pages.isEmpty() || settings.pageMode != ReaderPageMode.PHOTO) return@LaunchedEffect
+        snapshotFlow { pagerState.currentPage }.distinctUntilChanged().collect { index ->
             currentPageIndex = index.coerceIn(pages.indices)
         }
     }
@@ -504,7 +542,10 @@ private fun ComicReaderContent(
         // 万一列表到不了目标（章节末尾余量不足），后续 snapshotFlow 会把它纠正回真实页。
         currentPageIndex = target
         coroutineScope.launch {
-            listState.scrollToReaderPage(target)
+            when (settings.pageMode) {
+                ReaderPageMode.PHOTO -> pagerState.scrollToPage(target)
+                ReaderPageMode.CONTINUOUS -> listState.scrollToReaderPage(target)
+            }
         }
     }
 
@@ -603,6 +644,8 @@ private fun ComicReaderContent(
                     geometry = geometry,
                     viewportWidthPx = viewportWidthPx,
                     listState = listState,
+                    pagerState = pagerState,
+                    pageMode = settings.pageMode,
                     failedPages = failedPages,
                     retryKeys = pageRetryKeys,
                     continuousFlipEnabled = settings.continuousChapterFlip,
@@ -721,6 +764,8 @@ private fun ReaderPages(
     geometry: ReaderPageGeometryState,
     viewportWidthPx: Int,
     listState: LazyListState,
+    pagerState: PagerState,
+    pageMode: ReaderPageMode,
     failedPages: Map<Int, String>,
     retryKeys: Map<Int, Int>,
     continuousFlipEnabled: Boolean,
@@ -781,7 +826,11 @@ private fun ReaderPages(
     val canBackwardState = rememberUpdatedState(canFlipBackward)
     val onForwardState = rememberUpdatedState(onFlipForward)
     val onBackwardState = rememberUpdatedState(onFlipBackward)
-    val flipConnection = remember(listState, flipHint) {
+    // 换章手势的轴随翻页样式走：连续滚动看纵向位移（LazyColumn），
+    // 相片式翻页看横向位移（HorizontalPager）。方向语义一致：
+    // "滚不过去还继续滚"就是想换章——纵向是拉到底继续拉，横向是滑到末页继续滑。
+    val horizontalFlip = pageMode == ReaderPageMode.PHOTO
+    val flipConnection = remember(listState, pagerState, horizontalFlip, flipHint) {
         object : NestedScrollConnection {
             /**
              * 反向拖动时先把已累计的位移退回去。
@@ -797,7 +846,7 @@ private fun ReaderPages(
                 }
                 val direction = flipHint.direction
                 if (direction == 0) return Offset.Zero
-                val delta = available.y
+                val delta = if (horizontalFlip) available.x else available.y
                 // 只管反向位移：同向的继续交给 onPostScroll 累加。
                 val rewinding = if (direction > 0) delta > 0f else delta < 0f
                 if (!rewinding) return Offset.Zero
@@ -815,7 +864,7 @@ private fun ReaderPages(
                 flipHint.overscroll = rewind.overscroll
                 // 退到 0 就是彻底放弃这一次换章：方向也清掉，提示卡跟着退场。
                 if (rewind.overscroll <= 0f) flipHint.resetAfterRelease()
-                return Offset(0f, rewind.consumed)
+                return if (horizontalFlip) Offset(rewind.consumed, 0f) else Offset(0f, rewind.consumed)
             }
 
             override fun onPostScroll(
@@ -827,10 +876,12 @@ private fun ReaderPages(
                 if (!flipEnabledState.value || source != NestedScrollSource.UserInput) {
                     return Offset.Zero
                 }
-                val delta = available.y
+                val delta = if (horizontalFlip) available.x else available.y
+                val canScrollForward = if (horizontalFlip) pagerState.canScrollForward else listState.canScrollForward
+                val canScrollBackward = if (horizontalFlip) pagerState.canScrollBackward else listState.canScrollBackward
                 val direction = when {
-                    delta < 0f && !listState.canScrollForward -> 1
-                    delta > 0f && !listState.canScrollBackward -> -1
+                    delta < 0f && !canScrollForward -> 1
+                    delta > 0f && !canScrollBackward -> -1
                     else -> 0
                 }
                 if (direction == 0) {
@@ -942,30 +993,61 @@ private fun ReaderPages(
                 }
             },
     ) {
-        LazyColumn(
-            state = listState,
-            modifier = Modifier
-                .fillMaxSize()
-                .nestedScroll(flipConnection)
-                .graphicsLayer {
-                    scaleX = scale
-                    scaleY = scale
-                    translationX = offset.x
-                    translationY = offset.y
-                },
-            userScrollEnabled = true,
-        ) {
-            itemsIndexed(
-                items = pages,
-                key = { _, page -> page.cacheKey },
-                contentType = { _, _ -> "reader-page" },
-            ) { index, page ->
+        when (pageMode) {
+            ReaderPageMode.CONTINUOUS -> LazyColumn(
+                state = listState,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .nestedScroll(flipConnection)
+                    .graphicsLayer {
+                        scaleX = scale
+                        scaleY = scale
+                        translationX = offset.x
+                        translationY = offset.y
+                    },
+                userScrollEnabled = true,
+            ) {
+                itemsIndexed(
+                    items = pages,
+                    key = { _, page -> page.cacheKey },
+                    contentType = { _, _ -> "reader-page" },
+                ) { index, page ->
+                    ReaderPageImage(
+                        page = page,
+                        aspect = geometry.aspectOf(index),
+                        viewportWidthPx = viewportWidthPx,
+                        retryKey = retryKeys[index] ?: 0,
+                        knownError = failedPages[index],
+                        onError = { message -> onPageFailed(index, message) },
+                        onLoaded = { width, height -> onPageLoaded(index, width, height) },
+                        onRetry = { onRetryPage(index) },
+                    )
+                }
+            }
+            ReaderPageMode.PHOTO -> HorizontalPager(
+                state = pagerState,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .nestedScroll(flipConnection)
+                    .graphicsLayer {
+                        scaleX = scale
+                        scaleY = scale
+                        translationX = offset.x
+                        translationY = offset.y
+                    },
+                // 缩放时把翻页权交还给外层的单指平移手势，两边不再抢同一段横向位移。
+                userScrollEnabled = !isReaderZoomed(scale),
+                // 相邻页保持组合：滑动到边缘时下一页已经在画面里，而不是现场转圈。
+                beyondViewportPageCount = 1,
+            ) { index ->
+                val page = pages.getOrNull(index) ?: return@HorizontalPager
                 ReaderPageImage(
                     page = page,
                     aspect = geometry.aspectOf(index),
                     viewportWidthPx = viewportWidthPx,
                     retryKey = retryKeys[index] ?: 0,
                     knownError = failedPages[index],
+                    fillViewport = true,
                     onError = { message -> onPageFailed(index, message) },
                     onLoaded = { width, height -> onPageLoaded(index, width, height) },
                     onRetry = { onRetryPage(index) },
@@ -1250,6 +1332,7 @@ private fun ReaderPageImage(
     onError: (String) -> Unit,
     onLoaded: (Int, Int) -> Unit,
     onRetry: () -> Unit,
+    fillViewport: Boolean = false,
 ) {
     val context = LocalContext.current
     val request = remember(page, retryKey, viewportWidthPx) {
@@ -1261,6 +1344,7 @@ private fun ReaderPageImage(
             aspect = aspect,
             message = knownError,
             onRetry = onRetry,
+            fillViewport = fillViewport,
         )
         return
     }
@@ -1273,20 +1357,28 @@ private fun ReaderPageImage(
         spinnerReady = true
     }
     Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .aspectRatio(1f / aspect)
-            .clipToBounds()
-            // 占位色与页面背景一致：估算有偏差时露出来的那几像素不会是一条灰边。
-            .background(MiuixTheme.colorScheme.surface),
+        modifier = if (fillViewport) {
+            // 相片式翻页：每页占满整个视口，整页完整可见（Fit），不再按宽排布。
+            Modifier
+                .fillMaxSize()
+                .clipToBounds()
+                .background(MiuixTheme.colorScheme.surface)
+        } else {
+            Modifier
+                .fillMaxWidth()
+                .aspectRatio(1f / aspect)
+                .clipToBounds()
+                // 占位色与页面背景一致：估算有偏差时露出来的那几像素不会是一条灰边。
+                .background(MiuixTheme.colorScheme.surface)
+        },
         contentAlignment = Alignment.Center,
     ) {
         AsyncImage(
             model = request,
             contentDescription = "第 ${page.index + 1} 页",
-            modifier = Modifier.fillMaxWidth(),
-            contentScale = ContentScale.FillWidth,
-            alignment = Alignment.TopCenter,
+            modifier = if (fillViewport) Modifier.fillMaxSize() else Modifier.fillMaxWidth(),
+            contentScale = if (fillViewport) ContentScale.Fit else ContentScale.FillWidth,
+            alignment = if (fillViewport) Alignment.Center else Alignment.TopCenter,
             onSuccess = { state ->
                 loading = false
                 onLoaded(state.result.image.width, state.result.image.height)
@@ -1320,11 +1412,21 @@ private fun ReaderPageSpinner(pageNumber: Int) {
 }
 
 @Composable
-private fun ReaderPageError(pageNumber: Int, aspect: Float, message: String, onRetry: () -> Unit) {
+private fun ReaderPageError(
+    pageNumber: Int,
+    aspect: Float,
+    message: String,
+    onRetry: () -> Unit,
+    fillViewport: Boolean = false,
+) {
     Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .aspectRatio(1f / aspect)
+        modifier = (if (fillViewport) {
+            Modifier.fillMaxSize()
+        } else {
+            Modifier
+                .fillMaxWidth()
+                .aspectRatio(1f / aspect)
+        })
             .background(MiuixTheme.colorScheme.errorContainer)
             .clickable(onClick = onRetry)
             .padding(horizontal = 28.dp),
@@ -1589,6 +1691,25 @@ private fun ReaderSettingsSheet(
         onDismissRequest = onDismiss,
     ) {
         Column {
+            // 翻页样式（issue #28）：连续滚动之外补上相片式翻页，两种样式共用阅读进度。
+            Text(
+                text = "翻页样式",
+                style = MiuixTheme.textStyles.footnote1,
+                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+            )
+            Card(modifier = Modifier.padding(vertical = 8.dp)) {
+                ReaderPageMode.entries.forEach { mode ->
+                    RadioButtonPreference(
+                        title = mode.label,
+                        summary = when (mode) {
+                            ReaderPageMode.CONTINUOUS -> "上下连续滚动浏览整话"
+                            ReaderPageMode.PHOTO -> "横向逐页翻阅，每页完整落在屏幕内"
+                        },
+                        selected = settings.pageMode == mode,
+                        onClick = { onSettingsChange(settings.copy(pageMode = mode)) },
+                    )
+                }
+            }
             SwitchPreference(
                 title = "音量键翻页",
                 summary = "音量上键上一页，音量下键下一页",
@@ -2257,7 +2378,24 @@ private data class ReaderSettings(
     val showBatteryTime: Boolean = true,
     val showPageNumber: Boolean = true,
     val continuousChapterFlip: Boolean = true,
+    val pageMode: ReaderPageMode = ReaderPageMode.CONTINUOUS,
 )
+
+/**
+ * 阅读翻页样式（issue #28）。
+ *
+ * CONTINUOUS=上下连续滚动（原有行为）；PHOTO=相片式翻页——横向逐页翻阅，
+ * 每页完整落在视口内（类似系统相册），适合逐页细看而不是快速下滑扫读。
+ */
+internal enum class ReaderPageMode(val label: String) {
+    CONTINUOUS("上下滚动"),
+    PHOTO("相片式翻页");
+
+    companion object {
+        fun fromName(name: String?): ReaderPageMode =
+            if (name == PHOTO.name) PHOTO else CONTINUOUS
+    }
+}
 
 private class ReaderSettingsStore(context: Context) {
     private val preferences = context.applicationContext.getSharedPreferences(
@@ -2271,6 +2409,7 @@ private class ReaderSettingsStore(context: Context) {
             showBatteryTime = preferences.getBoolean(READER_BATTERY_TIME, true),
             showPageNumber = preferences.getBoolean(READER_PAGE_NUMBER, true),
             continuousChapterFlip = preferences.getBoolean(READER_CONTINUOUS_FLIP, true),
+            pageMode = ReaderPageMode.fromName(preferences.getString(READER_PAGE_MODE, null)),
         )
     }
 
@@ -2280,6 +2419,7 @@ private class ReaderSettingsStore(context: Context) {
             putBoolean(READER_BATTERY_TIME, settings.showBatteryTime)
             putBoolean(READER_PAGE_NUMBER, settings.showPageNumber)
             putBoolean(READER_CONTINUOUS_FLIP, settings.continuousChapterFlip)
+            putString(READER_PAGE_MODE, settings.pageMode.name)
         }
     }
 }
@@ -2687,6 +2827,7 @@ private const val READER_VOLUME_KEYS = "volume_key_paging"
 private const val READER_BATTERY_TIME = "show_battery_time"
 private const val READER_PAGE_NUMBER = "show_page_number"
 private const val READER_CONTINUOUS_FLIP = "continuous_chapter_flip"
+private const val READER_PAGE_MODE = "page_mode"
 private const val READER_PROGRESS_SAVE_DELAY_MILLIS = 350L
 
 /** 页面几何记录。 */

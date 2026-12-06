@@ -249,25 +249,35 @@ internal fun JsonObject.toPhotoDetail(): PhotoDetail {
     )
 }
 
+/**
+ * 章节图片列表字段。服务端在 page_arr → images 的字段迁移期会同时给出两个字段：
+ * `page_arr` 可能存在但为空数组，而真正的列表在 `images` 里。因此候选要按顺序
+ * 跳过"缺失或为空"的字段，取第一个非空数组——按字段名做 Elvis 短路会把空
+ * `page_arr` 当成有效结果，丢掉 `images` 里的完整列表（issue #29 的直接成因之一）。
+ */
 private fun JsonObject.pageArrList(): List<String> {
-    val direct = get("page_arr") ?: get("images") ?: get("pageArr")
-    when {
-        direct == null -> Unit
-        direct.isJsonArray -> {
-            return direct.asJsonArray.mapNotNull { item ->
-                item.takeIf { it.isJsonPrimitive }?.let { runCatching { it.asString }.getOrNull() }
-            }.filter { it.isNotBlank() }
-        }
-        direct.isJsonPrimitive -> {
-            val text = runCatching { direct.asString }.getOrNull()?.trim().orEmpty()
-            if (text.startsWith("[")) {
-                return runCatching {
-                    com.google.gson.JsonParser.parseString(text).asJsonArray.mapNotNull { item ->
-                        item.takeIf { it.isJsonPrimitive }?.let { runCatching { it.asString }.getOrNull() }
-                    }.filter { it.isNotBlank() }
-                }.getOrDefault(emptyList())
+    for (name in arrayOf("page_arr", "images", "pageArr")) {
+        val direct = get(name) ?: continue
+        when {
+            direct.isJsonArray -> {
+                val list = direct.asJsonArray.mapNotNull { item ->
+                    item.takeIf { it.isJsonPrimitive }?.let { runCatching { it.asString }.getOrNull() }
+                }.filter { it.isNotBlank() }
+                if (list.isNotEmpty()) return list
             }
-            if (text.isNotBlank()) return listOf(text)
+            direct.isJsonPrimitive -> {
+                val text = runCatching { direct.asString }.getOrNull()?.trim().orEmpty()
+                if (text.startsWith("[")) {
+                    val list = runCatching {
+                        com.google.gson.JsonParser.parseString(text).asJsonArray.mapNotNull { item ->
+                            item.takeIf { it.isJsonPrimitive }?.let { runCatching { it.asString }.getOrNull() }
+                        }.filter { it.isNotBlank() }
+                    }.getOrDefault(emptyList())
+                    if (list.isNotEmpty()) return list
+                } else if (text.isNotBlank()) {
+                    return listOf(text)
+                }
+            }
         }
     }
     return firstObjectList("content", "list").mapNotNull {

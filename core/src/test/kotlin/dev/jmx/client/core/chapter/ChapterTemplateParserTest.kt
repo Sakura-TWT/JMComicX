@@ -32,7 +32,7 @@ class ChapterTemplateParserTest {
     }
 
     @Test
-    fun reportsSchemaFailureWhenImagesMissing() {
+    fun emptyImagesWithIntactStructureReportsActionableApiFailure() {
         val html = """
             const result = {"images":[]};
             const config = {"imghost":"https://img.test","jmid":"123456","cache":""};
@@ -45,10 +45,34 @@ class ChapterTemplateParserTest {
 
         assertTrue(result is JmxResult.Failure)
         val error = (result as JmxResult.Failure).error
-        assertTrue(error is JmxError.Schema)
-        assertEquals("result.images", (error as JmxError.Schema).field)
+        // 模板其余字段齐全而只有图片列表为空：服务端明确没给图（章节下架或线路异常），
+        // 不是响应结构问题，按可行动的 Api 错误上报（issue #29）。
+        assertTrue(error is JmxError.Api)
+        assertEquals(200, (error as JmxError.Api).code)
+        assertTrue(error.message.contains("线路未返回章节图片"))
         assertTrue(error.message.contains("缺失字段：result.images"))
         assertTrue(error.message.contains("scramble_id"))
+        assertTrue(error.message.contains("HTML 样本"))
+    }
+
+    @Test
+    fun emptyImagesWithBrokenStructureReportsSchemaFailure() {
+        val html = """
+            const result = {"images":[]};
+            const config = {"imghost":"https://img.test"};
+            var aid = 1;
+            var scramble_id = 1;
+            var speed = '1';
+        """.trimIndent()
+
+        val result = parser.parse(html)
+
+        assertTrue(result is JmxResult.Failure)
+        val error = (result as JmxResult.Failure).error
+        assertTrue(error is JmxError.Schema)
+        assertEquals("result.images", (error as JmxError.Schema).field)
+        assertTrue(error.message.contains("章节模板缺少图片列表"))
+        assertTrue(error.message.contains("缺失字段：result.images"))
         assertTrue(error.message.contains("HTML 样本"))
     }
 
