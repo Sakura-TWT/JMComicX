@@ -2,6 +2,11 @@ package dev.jmx.client
 
 import android.app.Application
 import android.content.Context
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
+import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.test.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -14,14 +19,20 @@ import org.robolectric.annotation.GraphicsMode
 import org.robolectric.annotation.LooperMode
 import org.json.JSONArray
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
+/**
+ * 输入即搜范式下的视觉场景：查询写入外置 TextFieldState 后防抖自动搜索，
+ * 不再有显式提交按钮/IME 提交/输入模式切换。历史面板交互与旧版一致。
+ */
 abstract class SearchVisualScenarios : VisualHarness() {
-    private fun searchFixture(action: (AtomicInteger) -> Unit) {
+    private fun searchFixture(action: (AtomicInteger, AtomicReference<TextFieldState>) -> Unit) {
         val context = RuntimeEnvironment.getApplication()
         context.getSharedPreferences("jmx_search_history", Context.MODE_PRIVATE).edit()
             .putString("queries", JSONArray(VisualFixtures.history).toString())
             .putBoolean("legacy_history_migrated", true).commit()
         val calls = AtomicInteger()
+        val queryStateRef = AtomicReference<TextFieldState>()
         val settings = Mockito.withSettings().defaultAnswer { call ->
             if (call.method.name == "search") {
                 calls.incrementAndGet()
@@ -31,13 +42,22 @@ abstract class SearchVisualScenarios : VisualHarness() {
         Mockito.mockConstruction(ComicSearchRepository::class.java, settings) { _, _ -> }.use {
             val home = Mockito.mock(HomeRepository::class.java)
             render {
-                ComicSearchScreen(home, manageSystemBar = false, liftedAlbumId = null, onDismiss = {}, onAlbumSelected = { _, _ -> })
+                val queryState = rememberTextFieldState()
+                SideEffect { queryStateRef.set(queryState) }
+                ComicSearchOverlayContent(
+                    queryState = queryState,
+                    gridState = rememberLazyGridState(),
+                    homeRepository = home,
+                    manageSystemBar = false,
+                    liftedAlbumId = null,
+                    onAlbumSelected = { _, _ -> },
+                )
             }
-            action(calls)
+            action(calls, queryStateRef)
         }
     }
 
-    @Test fun historyManagementFrames() = searchFixture {
+    @Test fun historyManagementFrames() = searchFixture { _, _ ->
         capture("history-management", "00-start")
         compose.mainClock.autoAdvance = false
         compose.onNodeWithText(VisualFixtures.history.first()).performTouchInput { longClick() }
@@ -59,57 +79,29 @@ abstract class SearchVisualScenarios : VisualHarness() {
         compose.mainClock.autoAdvance = true
     }
 
-    @Test fun historySubmission() = searchFixture { calls ->
+    @Test fun historySubmission() = searchFixture { calls, _ ->
         capture("history-submit", "00-input")
         compose.onNodeWithText(VisualFixtures.history.first()).performClick()
         checkSubmission("history-submit", calls)
     }
 
-    @Test fun imeSubmission() = searchFixture { calls ->
-        compose.onNode(hasSetTextAction()).performTextInput("本地测试")
-        capture("ime-submit", "00-input", "IME search action, not an emulated software keyboard screenshot")
-        compose.onNode(hasSetTextAction()).performImeAction()
-        checkSubmission("ime-submit", calls)
-    }
-
-    @Test fun buttonSubmission() = searchFixture { calls ->
-        compose.onNode(hasSetTextAction()).performTextInput("本地测试")
-        capture("button-submit", "00-input")
-        compose.onNodeWithContentDescription("执行搜索").performClick()
-        checkSubmission("button-submit", calls)
+    @Test fun liveTypingSubmission() = searchFixture { calls, queryStateRef ->
+        capture("typing-submit", "00-input")
+        compose.runOnUiThread { queryStateRef.get().setTextAndPlaceCursorAtEnd("本地测试") }
+        checkSubmission("typing-submit", calls)
     }
 
     private fun checkSubmission(scenario: String, calls: AtomicInteger) {
         compose.mainClock.advanceTimeBy(1000)
         compose.waitForIdle()
         capture(scenario, "01-submitted-1000ms")
-        val idle = compose.onAllNodesWithText("输入关键词后执行搜索").fetchSemanticsNodes().isNotEmpty()
-        val text = "After 1000ms virtual Compose time: Idle message visible=$idle; fixture search repository calls=${calls.get()}. " +
-            "No real API traffic. " + if (System.getProperty("jmx.visual.phase") == "before") {
-                "Baseline source inference: pre-Loading scrollToItem waits on the Content-only grid. " +
-                    "Result-state restoration is blocked: private non-saveable ComicSearchUiState in ComicSearchScreen; no product mutation or fabricated result UI."
-            } else {
-                "After requires actual deterministic Content and one fixture call; this harness makes no baseline-source root-cause claim about changed product code."
-            }
-        observation(scenario, text)
-        if (System.getProperty("jmx.visual.phase") == "before") {
-            check(idle && calls.get() == 0) { "Baseline changed; inspect observed output instead of assuming bug" }
-        } else {
-            check(!idle && calls.get() == 1) { "After must reach deterministic fixture repository exactly once" }
-            compose.onNodeWithText(VisualFixtures.albums.first().name).assertExists()
-            capture(scenario, "02-results")
-        }
-        compose.mainClock.autoAdvance = false
-        compose.onNode(hasSetTextAction()).performClick()
-        compose.mainClock.advanceTimeBy(32)
-        capture(scenario, "03-reopen-history-32ms", "Same input action sequence in both phases; Before remains blocked Idle, not a results claim")
-        compose.mainClock.advanceTimeBy(96)
-        capture(scenario, "04-reopen-history-128ms")
-        compose.mainClock.advanceTimeBy(256)
-        compose.onNodeWithText("搜索历史").assertExists()
-        capture(scenario, "05-reopen-history-settled")
-        observation(scenario + "-reopen-history", "Actual editable production search field clicked after submission; production search history is visible. Before submitted state was Idle; After must first reach Content using the identical fixture/input actions.")
-        compose.mainClock.autoAdvance = true
+        observation(
+            scenario,
+            "After 1000ms virtual Compose time: live-search debounce fired; fixture search repository calls=${calls.get()}. No real API traffic.",
+        )
+        check(calls.get() == 1) { "Live search must reach deterministic fixture repository exactly once" }
+        compose.onNodeWithText(VisualFixtures.albums.first().name).assertExists()
+        capture(scenario, "02-results")
     }
 }
 

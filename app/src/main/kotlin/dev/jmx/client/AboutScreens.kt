@@ -34,6 +34,9 @@ import top.yukonga.miuix.kmp.basic.CardDefaults
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.Scaffold
+import top.yukonga.miuix.kmp.glass.GlassIconButton
+import top.yukonga.miuix.kmp.glass.GlassCard
+import top.yukonga.miuix.kmp.glass.GlassCardDefaults
 import top.yukonga.miuix.kmp.basic.SmallTopAppBar
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.blur.BlendColorEntry
@@ -45,6 +48,9 @@ import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.extended.Back
 import top.yukonga.miuix.kmp.preference.ArrowPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme
+import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import dev.jmx.client.effect.glass.JmxGlassTopBar
 import dev.jmx.client.effect.rememberBarBackdrop
 import dev.jmx.client.effect.usesDarkEffectPreset
 
@@ -115,22 +121,24 @@ internal fun AboutScreen(
     }
     val backdrop = rememberBarBackdrop()
 
+    val scrollBehavior = MiuixScrollBehavior()
     Scaffold(
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier.fillMaxSize().nestedScroll(scrollBehavior.nestedScrollConnection),
         containerColor = Color.Transparent,
         topBar = {
-            SmallTopAppBar(
+            // 对齐 VNDB 关于页：玻璃顶栏随滚动显影，返回按钮为玻璃包裹。
+            JmxGlassTopBar(
+                scrollBehavior = scrollBehavior,
                 title = "关于",
-                color = if (scrollProgress == 1f) MiuixTheme.colorScheme.surface else Color.Transparent,
-                titleColor = MiuixTheme.colorScheme.onSurface.copy(
-                    alpha = ((scrollProgress - 0.35f) / 0.65f).coerceIn(0f, 1f),
-                ),
+                backdrop = backdrop,
+                titleAlpha = { ((scrollProgress - 0.35f) / 0.65f).coerceIn(0f, 1f) },
+                backgroundAlpha = { scrollProgress },
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
+                    GlassIconButton(onClick = onBack) {
                         Icon(
                             imageVector = MiuixIcons.Back,
                             contentDescription = "返回",
-                            tint = MiuixTheme.colorScheme.onBackground,
+                            tint = MiuixTheme.colorScheme.onSurface,
                         )
                     }
                 },
@@ -215,10 +223,20 @@ private fun AboutOptionCard(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val dark = MiuixTheme.colorScheme.surface.usesDarkEffectPreset()
-    val base = MiuixTheme.colorScheme.surfaceContainer
-    val blendColors = remember(dark, base) { listOf(BlendColorEntry(base.copy(alpha = if (dark) 0.25f else 0.18f), BlurBlendMode.SrcOver)) }
+    // 混合色对齐 VNDB 关于页：暗色用光度灰，亮色用蓝色叠加 + 白色强光，
+    // 让背后的流光以玻璃质感透出来而不是简单盖一层半透明底色。
+    val blendColors = remember(dark) {
+        if (dark) {
+            listOf(BlendColorEntry(Color(0x757A7A7A), BlurBlendMode.Luminosity))
+        } else {
+            listOf(
+                BlendColorEntry(Color(0x340034F9), BlurBlendMode.Overlay),
+                BlendColorEntry(Color(0xB3FFFFFF), BlurBlendMode.HardLight),
+            )
+        }
+    }
     val blurEnabled = backdrop != null
-    Card(
+    GlassCard(
         modifier = modifier
             .fillMaxWidth()
             .then(
@@ -235,9 +253,10 @@ private fun AboutOptionCard(
                     Modifier
                 },
             ),
-        colors = CardDefaults.defaultColors(
-            color = if (blurEnabled) Color.Transparent else MiuixTheme.colorScheme.surfaceContainer,
-            contentColor = MiuixTheme.colorScheme.onSurface,
+        cornerRadius = 16.dp,
+        colors = GlassCardDefaults.colors(
+            if (blurEnabled) Color.Transparent else MiuixTheme.colorScheme.surfaceContainer,
+            MiuixTheme.colorScheme.onSurface,
         ),
         content = content,
     )

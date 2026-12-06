@@ -5,6 +5,7 @@ import android.text.Html
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.pager.PagerDefaults
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -94,6 +95,7 @@ import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.extended.Image
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.utils.PagerGestureNestedScrollConnection
+import top.yukonga.miuix.kmp.utils.PagerNavigationSpringSpec
 import top.yukonga.miuix.kmp.utils.pagerGestureOverride
 
 @Composable
@@ -159,13 +161,20 @@ private fun HomeContent(
     // "分页状态"两份状态互相回写，且回写用的是 settledPage（惯性停稳后才更新），
     // 手动滑动时顶栏要等分页彻底停下才跟上，观感上就是切换慢、有间隔、割裂。
     Box(modifier = Modifier.fillMaxSize()) {
+        // 0.9.5 起 pagerGestureOverride 需要与分页器共用同一份 flingBehavior，
+        // 非触控输入（滚轮/触控板）的吸附才与原生翻页一致。
+        val pagerFlingBehavior = PagerDefaults.flingBehavior(
+            state = pagerState,
+            snapAnimationSpec = PagerNavigationSpringSpec,
+        )
         HorizontalPager(
             state = pagerState,
             modifier = Modifier
                 .fillMaxSize()
-                .pagerGestureOverride(pagerState, enabled = pagerEnabled)
+                .pagerGestureOverride(pagerState, pagerFlingBehavior, enabled = pagerEnabled)
                 .then(if (backdrop != null) Modifier.layerBackdrop(backdrop) else Modifier),
             userScrollEnabled = false,
+            flingBehavior = pagerFlingBehavior,
             pageNestedScrollConnection = PagerGestureNestedScrollConnection,
             key = { categories[it].id },
         ) { page ->

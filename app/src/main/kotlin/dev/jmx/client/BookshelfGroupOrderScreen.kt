@@ -52,6 +52,15 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import androidx.activity.compose.BackHandler
+import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import dev.jmx.client.effect.glass.JmxGlassTopBar
+import top.yukonga.miuix.kmp.glass.GlassIconButton
+import top.yukonga.miuix.kmp.glass.GlassIconDropdownMenu
+import top.yukonga.miuix.kmp.glass.GlassTopAppBarDefaults
+import top.yukonga.miuix.kmp.glass.glassPopupAnchor
+import top.yukonga.miuix.kmp.glass.glassPopupAnchorContent
+import top.yukonga.miuix.kmp.glass.rememberGlassPopupAnchor
 import dev.jmx.client.effect.BlurredBar
 import dev.jmx.client.effect.TopBarBlurStyle
 import dev.jmx.client.effect.rememberBarBackdrop
@@ -289,6 +298,8 @@ internal fun BookshelfGroupOrderScreen(
         scope.launch { listState.animateScrollToItem(match) }
     }
 
+    val sortMenuAnchor = rememberGlassPopupAnchor()
+    var sortMenuShow by remember { mutableStateOf(false) }
     val menuEntry = DropdownEntry(
         items = listOf(
             DropdownItem(
@@ -300,36 +311,43 @@ internal fun BookshelfGroupOrderScreen(
         ),
     )
 
+    Box(modifier = Modifier.fillMaxSize()) {
+    val scrollBehavior = MiuixScrollBehavior()
     Scaffold(
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier.fillMaxSize().nestedScroll(scrollBehavior.nestedScrollConnection),
         containerColor = Color.Transparent,
         topBar = {
-            // 顶栏与搜索框同在一个 BlurredBar 里：模糊区域必须把两者一起盖住，
-            // 否则搜索框会浮在一块没模糊的底色上，滚动时下面的行从它旁边穿过去。
-            BlurredBar(backdrop = backdrop, style = topBarBlurStyle) {
-                Column {
-                    SmallTopAppBar(
+            JmxGlassTopBar(
+                        scrollBehavior = scrollBehavior,
                         title = "分组序列",
-                        color = if (backdrop != null) Color.Transparent else MiuixTheme.colorScheme.surface,
+                        backdrop = backdrop,
                         navigationIcon = {
-                            IconButton(onClick = ::requestBack, minWidth = 42.dp, minHeight = 42.dp) {
+                            GlassIconButton(onClick = ::requestBack) {
                                 Icon(
                                     imageVector = MiuixIcons.Back,
                                     contentDescription = "返回书架",
-                                    tint = MiuixTheme.colorScheme.onBackground,
+                                    tint = MiuixTheme.colorScheme.onSurface,
                                 )
                             }
                         },
                         actions = {
-                            WindowIconCascadingDropdownMenu(entry = menuEntry) {
+                            GlassIconButton(
+                                onClick = { sortMenuShow = !sortMenuShow },
+                                modifier = Modifier.glassPopupAnchor(
+                                    anchor = sortMenuAnchor,
+                                    cornerRadius = GlassTopAppBarDefaults.ButtonSize / 2,
+                                    floating = true,
+                                ),
+                            ) {
                                 Icon(
                                     imageVector = MiuixIcons.Sort,
                                     contentDescription = "排列方式",
                                     tint = if (autoOrder) {
                                         MiuixTheme.colorScheme.primary
                                     } else {
-                                        MiuixTheme.colorScheme.onBackground
+                                        MiuixTheme.colorScheme.onSurface
                                     },
+                                    modifier = Modifier.size(20.dp).glassPopupAnchorContent(sortMenuAnchor),
                                 )
                             }
                             // 只有真的调过顺序才给"完成"：没改动时它按下去与返回箭头毫无区别，
@@ -344,7 +362,7 @@ internal fun BookshelfGroupOrderScreen(
                                 )
                             }
                         },
-                    )
+                    bottomContent = {
                     // 用 InputField 而不是 SearchBar：SearchBar 一聚焦就铺开一层覆盖全屏的
                     // 搜索面板（那是它 expanded 时的 content），而这里要的只是一个输入框。
                     InputField(
@@ -373,8 +391,8 @@ internal fun BookshelfGroupOrderScreen(
                             }
                         },
                     )
-                }
-            }
+                    },
+                )
         },
     ) { pagePadding ->
         LazyColumn(
@@ -525,6 +543,16 @@ internal fun BookshelfGroupOrderScreen(
             text = "知道了",
             onClick = { hintMessage = null },
             modifier = Modifier.fillMaxWidth(),
+        )
+    }
+        // 玻璃下拉弹窗宿主：与顶栏 anchor 按钮同处一个根级 BoxScope。
+        GlassIconDropdownMenu(
+            show = sortMenuShow,
+            onDismissRequest = { sortMenuShow = false },
+            anchor = sortMenuAnchor,
+            anchorContent = { Icon(MiuixIcons.Sort, contentDescription = null, modifier = Modifier.size(20.dp)) },
+            entries = listOf(menuEntry),
+            backdrop = backdrop,
         )
     }
 }

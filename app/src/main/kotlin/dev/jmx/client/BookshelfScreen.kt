@@ -75,6 +75,15 @@ import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.Checkbox
 import top.yukonga.miuix.kmp.basic.CircularProgressIndicator
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
+import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import dev.jmx.client.effect.glass.JmxGlassTopBar
+import top.yukonga.miuix.kmp.glass.GlassIconButton
+import top.yukonga.miuix.kmp.glass.GlassIconDropdownMenu
+import top.yukonga.miuix.kmp.glass.GlassTopAppBarDefaults
+import top.yukonga.miuix.kmp.glass.glassPopupAnchor
+import top.yukonga.miuix.kmp.glass.glassPopupAnchorContent
+import top.yukonga.miuix.kmp.glass.rememberGlassPopupAnchor
 import top.yukonga.miuix.kmp.basic.DropdownEntry
 import top.yukonga.miuix.kmp.basic.DropdownItem
 import top.yukonga.miuix.kmp.basic.Icon
@@ -106,7 +115,9 @@ import top.yukonga.miuix.kmp.menu.WindowIconCascadingDropdownMenu
 import top.yukonga.miuix.kmp.menu.WindowIconDropdownMenu
 import top.yukonga.miuix.kmp.preference.WindowDropdownPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme
+import androidx.compose.foundation.pager.PagerDefaults
 import top.yukonga.miuix.kmp.utils.PagerGestureNestedScrollConnection
+import top.yukonga.miuix.kmp.utils.PagerNavigationSpringSpec
 import top.yukonga.miuix.kmp.utils.pagerGestureOverride
 import top.yukonga.miuix.kmp.utils.springAnimateToPage
 import top.yukonga.miuix.kmp.window.WindowDialog
@@ -152,7 +163,8 @@ internal fun BookshelfScreen(
         orderedEntries.filter { selectedGroupId == ALL_BOOKSHELF_GROUP_ID || selectedGroupId in it.groupIds }
     }
     var showGroupEditor by remember { mutableStateOf(false) }
-    var menuExpanded by remember { mutableStateOf(false) }
+    val shelfMenuAnchor = rememberGlassPopupAnchor()
+    var shelfMenuShow by remember { mutableStateOf(false) }
     var refreshing by remember { mutableStateOf(false) }
     var showGroupManager by remember { mutableStateOf(false) }
     var editingGroup by remember { mutableStateOf<BookshelfGroup?>(null) }
@@ -426,7 +438,7 @@ internal fun BookshelfScreen(
             pagerState.scrollToPage(targetPage)
         }
     }
-    val pagerEnabled = !selectionMode && !menuExpanded && !showGroupEditor && !showGroupManager && !showManualPicker &&
+    val pagerEnabled = !selectionMode && !shelfMenuShow && !showGroupEditor && !showGroupManager && !showManualPicker &&
         !showSelectionGroupPicker && !showExportDialog && pendingRemoval.isEmpty() && pendingGroupDeletion == null &&
         pendingImport == null && pendingImportReplace == null && !operationRunning && !transferRunning && operationMessage == null
     val menuEntry = DropdownEntry(
@@ -494,15 +506,12 @@ internal fun BookshelfScreen(
         },
     )
 
+    Box(modifier = Modifier.fillMaxSize()) {
+    val scrollBehavior = MiuixScrollBehavior()
     Scaffold(
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier.fillMaxSize().nestedScroll(scrollBehavior.nestedScrollConnection),
         containerColor = androidx.compose.ui.graphics.Color.Transparent,
         topBar = {
-            dev.jmx.client.effect.BlurredBar(
-                backdrop = activeBarBackdrop,
-                style = topBarBlurStyle,
-            ) {
-            androidx.compose.foundation.layout.Column {
             AnimatedContent(
                 targetState = selectionMode,
                 transitionSpec = {
@@ -511,29 +520,27 @@ internal fun BookshelfScreen(
                 },
                 label = "BookshelfTopBarMode",
             ) { multiSelect ->
-                SmallTopAppBar(
+                JmxGlassTopBar(
+                    scrollBehavior = scrollBehavior,
                     title = if (multiSelect) "已选择 ${selectedIds.size} 部" else if (scanningUpdates) "书架 · 检查更新中" else "书架",
-                    titlePadding = if (multiSelect) 8.dp else TopAppBarDefaults.TitlePadding,
-                    color = if (activeBarBackdrop != null) androidx.compose.ui.graphics.Color.Transparent else MiuixTheme.colorScheme.surface,
+                    backdrop = activeBarBackdrop,
                     navigationIcon = {
                         if (!multiSelect) {
-                            IconButton(
-                                onClick = { importLauncher.launch(arrayOf("*/*")) },
-                                enabled = !transferRunning,
-                                minWidth = 42.dp,
-                                minHeight = 42.dp,
+                            GlassIconButton(
+                                onClick = { if (!transferRunning) importLauncher.launch(arrayOf("*/*")) },
+                                surfaceAlpha = if (!transferRunning) 1f else 0.38f,
                             ) {
                                 Icon(
                                     imageVector = MiuixIcons.Import,
                                     contentDescription = "导入书架文件",
-                                    tint = MiuixTheme.colorScheme.onBackground,
+                                    tint = MiuixTheme.colorScheme.onSurface,
                                 )
                             }
                         }
                     },
                     actions = {
                         if (multiSelect) {
-                            IconButton(
+                            GlassIconButton(
                                 onClick = {
                                     val visibleIds = entries.mapTo(mutableSetOf(), BookshelfEntry::albumId)
                                     selectedIds = if (selectedIds.containsAll(visibleIds)) {
@@ -542,8 +549,6 @@ internal fun BookshelfScreen(
                                         visibleIds
                                     }
                                 },
-                                minWidth = 42.dp,
-                                minHeight = 42.dp,
                             ) {
                                 Icon(
                                     imageVector = MiuixIcons.SelectAll,
@@ -552,11 +557,9 @@ internal fun BookshelfScreen(
                                 )
                             }
                             if (selectedGroupId == ALL_BOOKSHELF_GROUP_ID && groups.isNotEmpty()) {
-                                IconButton(
-                                    onClick = { showSelectionGroupPicker = true },
-                                    enabled = selectedIds.isNotEmpty(),
-                                    minWidth = 42.dp,
-                                    minHeight = 42.dp,
+                                GlassIconButton(
+                                    onClick = { if (selectedIds.isNotEmpty()) showSelectionGroupPicker = true },
+                                    surfaceAlpha = if (selectedIds.isNotEmpty()) 1f else 0.38f,
                                 ) {
                                     Icon(
                                         imageVector = MiuixIcons.AddFolder,
@@ -565,11 +568,9 @@ internal fun BookshelfScreen(
                                     )
                                 }
                             }
-                            IconButton(
-                                onClick = { pendingRemoval = selectedIds },
-                                enabled = selectedIds.isNotEmpty(),
-                                minWidth = 42.dp,
-                                minHeight = 42.dp,
+                            GlassIconButton(
+                                onClick = { if (selectedIds.isNotEmpty()) pendingRemoval = selectedIds },
+                                surfaceAlpha = if (selectedIds.isNotEmpty()) 1f else 0.38f,
                             ) {
                                 Icon(
                                     imageVector = MiuixIcons.Delete,
@@ -577,13 +578,11 @@ internal fun BookshelfScreen(
                                     tint = MiuixTheme.colorScheme.error,
                                 )
                             }
-                            IconButton(
+                            GlassIconButton(
                                 onClick = {
                                     selectionMode = false
                                     selectedIds = emptySet()
                                 },
-                                minWidth = 42.dp,
-                                minHeight = 42.dp,
                             ) {
                                 Icon(
                                     imageVector = MiuixIcons.Close,
@@ -592,11 +591,9 @@ internal fun BookshelfScreen(
                                 )
                             }
                         } else {
-                            IconButton(
-                                onClick = { showExportDialog = true },
-                                enabled = !transferRunning,
-                                minWidth = 42.dp,
-                                minHeight = 42.dp,
+                            GlassIconButton(
+                                onClick = { if (!transferRunning) showExportDialog = true },
+                                surfaceAlpha = if (!transferRunning) 1f else 0.38f,
                             ) {
                                 Icon(
                                     imageVector = MiuixIcons.Share,
@@ -604,44 +601,56 @@ internal fun BookshelfScreen(
                                     tint = MiuixTheme.colorScheme.onBackground,
                                 )
                             }
-                            WindowIconCascadingDropdownMenu(entry = menuEntry, onExpandedChange = { menuExpanded = it }) {
+                            GlassIconButton(
+                                onClick = { shelfMenuShow = !shelfMenuShow },
+                                modifier = Modifier.glassPopupAnchor(
+                                    anchor = shelfMenuAnchor,
+                                    cornerRadius = GlassTopAppBarDefaults.ButtonSize / 2,
+                                    floating = true,
+                                ),
+                            ) {
                                 Icon(
                                     imageVector = MiuixIcons.ListView,
                                     contentDescription = "书架功能菜单",
-                                    tint = MiuixTheme.colorScheme.onBackground,
+                                    tint = MiuixTheme.colorScheme.onSurface,
+                                    modifier = Modifier.size(20.dp).glassPopupAnchorContent(shelfMenuAnchor),
                                 )
                             }
                         }
                     },
-                )
-            }
-            if (!selectionMode) {
-                dev.jmx.client.effect.BlurTabRow(
-                    tabs = groupTabs,
-                    selectedIndex = pagerState.currentPage,
-                    onTabSelected = { index ->
-                        if (pagerEnabled) coroutineScope.launch { pagerState.springAnimateToPage(index) }
+                    bottomContent = {
+                        if (!selectionMode) {
+                            dev.jmx.client.effect.glass.JmxGlassScrollableTabRow(
+                                tabs = groupTabs,
+                                selectedIndex = pagerState.currentPage,
+                                onSelect = { index ->
+                                    if (pagerEnabled) coroutineScope.launch { pagerState.springAnimateToPage(index) }
+                                },
+                                backdrop = activeBarBackdrop,
+                                badgedTabs = badgedTabs,
+                                contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 10.dp),
+                            )
+                        }
                     },
-                    // 指示器跟随分页实时进度，手动滑动分组时标签不再等惯性停稳才切换。
-                    selectionProgress = {
-                        pagerState.currentPage + pagerState.currentPageOffsetFraction
-                    },
-                    badgedTabs = badgedTabs,
                 )
-            }
-            }
             }
         },
     ) { pagePadding ->
         val topInset = pagePadding.calculateTopPadding()
         Box(modifier = Modifier.fillMaxSize()) {
+                // 0.9.5 起 pagerGestureOverride 需要与分页器共用同一份 flingBehavior。
+                val pagerFlingBehavior = PagerDefaults.flingBehavior(
+                    state = pagerState,
+                    snapAnimationSpec = PagerNavigationSpringSpec,
+                )
                 HorizontalPager(
                     state = pagerState,
                     modifier = Modifier
                         .fillMaxSize()
-                        .pagerGestureOverride(pagerState, enabled = pagerEnabled)
+                        .pagerGestureOverride(pagerState, pagerFlingBehavior, enabled = pagerEnabled)
                         .then(if (activeBarBackdrop != null) Modifier.layerBackdrop(activeBarBackdrop) else Modifier),
                     userScrollEnabled = false,
+                    flingBehavior = pagerFlingBehavior,
                     pageNestedScrollConnection = PagerGestureNestedScrollConnection,
                     key = { page -> groups.getOrNull(page - 1)?.id ?: ALL_BOOKSHELF_GROUP_ID },
                 ) { page ->
@@ -1046,6 +1055,17 @@ internal fun BookshelfScreen(
             text = "知道了",
             onClick = { operationMessage = null },
             modifier = Modifier.fillMaxWidth(),
+        )
+    }
+        // 玻璃下拉弹窗宿主：与顶栏 anchor 按钮同处一个根级 BoxScope。
+        GlassIconDropdownMenu(
+            show = shelfMenuShow,
+            onDismissRequest = { shelfMenuShow = false },
+            anchor = shelfMenuAnchor,
+            anchorContent = { Icon(MiuixIcons.ListView, contentDescription = null, modifier = Modifier.size(20.dp)) },
+            entries = listOf(menuEntry),
+            backdrop = activeBarBackdrop,
+            collapseOnSelection = false,
         )
     }
 }

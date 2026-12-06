@@ -3,7 +3,12 @@ package dev.jmx.client
 import android.app.Application
 import android.content.Context
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.AndroidComposeTestRule
@@ -28,6 +33,7 @@ import org.robolectric.annotation.LooperMode
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.theme.ThemeController
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 class SearchTestActivityRule : TestRule {
     lateinit var activity: ComponentActivity
@@ -48,6 +54,11 @@ internal fun SearchRegressionTheme(content: @Composable () -> Unit) {
     MiuixTheme(controller = controller, content = content)
 }
 
+/**
+ * 输入即搜范式下的回归测试：查询不再由 IME/按钮显式提交，而是写入外置的
+ * [TextFieldState] 后防抖自动搜索。测试通过直接向状态写词驱动，waitForIdle
+ * 会自动拨快时钟越过 600ms 防抖。
+ */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36], application = Application::class, qualifiers = "w393dp-h873dp-notnight-mdpi")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -60,7 +71,7 @@ class SearchSubmissionRegressionTest {
         initialQuery: String? = null,
         result: (Int, String) -> ComicSearchResult = { _, _ -> ComicSearchResult.Page(listOf(album), 1, true) },
         restored: Boolean = false,
-        action: (AtomicInteger, AtomicInteger, AtomicInteger, StateRestorationTester) -> Unit,
+        action: (AtomicInteger, AtomicInteger, AtomicReference<TextFieldState>, StateRestorationTester) -> Unit,
     ) {
         val context = RuntimeEnvironment.getApplication()
         context.getSharedPreferences("jmx_search_history", Context.MODE_PRIVATE).edit()
@@ -68,7 +79,7 @@ class SearchSubmissionRegressionTest {
             .putBoolean("legacy_history_migrated", true).commit()
         val calls = AtomicInteger()
         val selections = AtomicInteger()
-        val dismissals = AtomicInteger()
+        val queryStateRef = AtomicReference<TextFieldState>()
         val settings = Mockito.withSettings().defaultAnswer { call ->
             if (call.method.name == "search") result(calls.incrementAndGet(), call.arguments.first() as String)
             else Answers.RETURNS_DEFAULTS.answer(call)
@@ -78,21 +89,34 @@ class SearchSubmissionRegressionTest {
             val restoration = StateRestorationTester(compose)
             val content: @Composable () -> Unit = {
                 SearchRegressionTheme {
-                    ComicSearchScreen(home, initialQuery = initialQuery, manageSystemBar = false,
-                        liftedAlbumId = null, onDismiss = { dismissals.incrementAndGet() },
-                        onAlbumSelected = { _, _ -> selections.incrementAndGet() })
+                    val queryState = rememberTextFieldState(initialQuery.orEmpty())
+                    SideEffect { queryStateRef.set(queryState) }
+                    ComicSearchOverlayContent(
+                        queryState = queryState,
+                        gridState = rememberLazyGridState(),
+                        homeRepository = home,
+                        manageSystemBar = false,
+                        liftedAlbumId = null,
+                        onAlbumSelected = { _, _ -> selections.incrementAndGet() },
+                    )
                 }
             }
             if (restored) restoration.setContent(content) else compose.setContent(content)
             compose.waitForIdle()
-            action(calls, selections, dismissals, restoration)
+            action(calls, selections, queryStateRef, restoration)
         }
     }
 
+    private fun typeQuery(queryStateRef: AtomicReference<TextFieldState>, query: String) {
+        compose.runOnUiThread { queryStateRef.get().setTextAndPlaceCursorAtEnd(query) }
+        compose.mainClock.advanceTimeBy(1200)
+        compose.waitForIdle()
+    }
+
     private fun assertContentOnce(calls: AtomicInteger) {
+        compose.mainClock.advanceTimeBy(1200)
         compose.waitForIdle()
         compose.onNodeWithText(album.name).assertExists()
-        compose.onNodeWithText("输入关键词后执行搜索").assertDoesNotExist()
         assertEquals(1, calls.get())
     }
 
@@ -101,40 +125,26 @@ class SearchSubmissionRegressionTest {
         assertContentOnce(calls)
     }
 
-    @Test fun imeSubmissionLoadsExactlyOnce() = fixture { calls, _, _, _ ->
-        compose.onNode(hasSetTextAction()).performTextInput("本地测试")
-        compose.onNode(hasSetTextAction()).performImeAction()
+    @Test fun liveTypingSubmissionLoadsExactlyOnce() = fixture { calls, _, queryStateRef, _ ->
+        typeQuery(queryStateRef, "本地测试")
         assertContentOnce(calls)
     }
 
-    @Test fun buttonSubmissionLoadsExactlyOnceAndReopeningDoesNotRefetch() = fixture { calls, _, _, _ ->
-        compose.onNode(hasSetTextAction()).performTextInput("本地测试")
-        compose.onNodeWithContentDescription("执行搜索").performClick()
-        assertContentOnce(calls)
-        val input = compose.onNode(hasSetTextAction()).fetchSemanticsNode().boundsInRoot
-        compose.onNode(hasSetTextAction()).performClick()
-        compose.mainClock.advanceTimeBy(400)
-        compose.onNodeWithText("搜索历史").assertExists()
-        assertEquals(input.width, compose.onNode(hasSetTextAction()).fetchSemanticsNode().boundsInRoot.width, 0.01f)
-        assertEquals(1, calls.get())
-        compose.onNodeWithText("取消").performClick()
-        compose.onNodeWithText(album.name).assertExists()
-        assertEquals(1, calls.get())
-    }
-
-    @Test fun ordinaryInitialQueryAndSavedStateReloadContent() = fixture(initialQuery = " 本地测试 ", restored = true) { calls, _, _, restoration ->
+    @Test fun ordinaryInitialQueryAndSavedStateReloadContent() = fixture(initialQuery = " 本地测试 ", restored = true) { calls, _, queryStateRef, restoration ->
         assertContentOnce(calls)
         restoration.emulateSavedInstanceStateRestore()
         compose.waitForIdle()
         compose.onNodeWithText(album.name).assertExists()
         assertEquals(2, calls.get())
-        compose.onNode(hasSetTextAction()).assertTextContains("本地测试")
+        assertTrue(queryStateRef.get().text.contains("本地测试"))
     }
 
     @Test fun sameQueryErrorRetryMakesExactlyOneNewFetch() = fixture(result = { count, _ ->
         if (count == 1) ComicSearchResult.Error("可恢复错误") else ComicSearchResult.Page(listOf(album), 1, true)
     }) { calls, _, _, _ ->
         compose.onNodeWithText("本地测试").performClick()
+        compose.mainClock.advanceTimeBy(1200)
+        compose.waitForIdle()
         compose.onNodeWithText("可恢复错误").assertExists()
         compose.onNodeWithText("重试").performClick()
         compose.onNodeWithText(album.name).assertExists()
@@ -166,24 +176,19 @@ class SearchSubmissionRegressionTest {
         assertEquals(0, calls.get())
     }
 
-    @Test fun managementBackThenInputCancelKeepsExistingSemantics() = fixture { calls, _, dismissals, _ ->
+    @Test fun managementBackExitsEditingMode() = fixture { _, _, _, _ ->
         compose.onNodeWithText("管理").performClick()
+        compose.waitForIdle()
         compose.runOnUiThread { compose.activity.onBackPressedDispatcher.onBackPressed() }
+        compose.waitForIdle()
+        // 返回先退出历史编辑态；覆盖层整体的返回关闭搜索由外壳负责，不在内容层断言。
         compose.onNodeWithText("管理").assertExists()
-        assertEquals(0, dismissals.get())
-        compose.onNodeWithText("取消").performClick()
-        assertEquals(1, dismissals.get())
-        assertEquals(0, calls.get())
     }
 
-    @Test fun editingCancelAndRestorePreserveResultScroll() = fixture(initialQuery = "本地测试", restored = true, result = { _, _ ->
+    @Test fun resultScrollSurvivesStateRestoration() = fixture(initialQuery = "本地测试", restored = true, result = { _, _ ->
         ComicSearchResult.Page((0..29).map { HomeAlbum(it.toString(), "结果$it", "作者", "", "https://image.invalid") }, 30, true)
     }) { calls, _, _, restoration ->
         compose.onNode(hasScrollToIndexAction()).performScrollToIndex(18)
-        compose.onNodeWithText("结果18").assertIsDisplayed()
-        compose.onNode(hasSetTextAction()).performClick()
-        compose.onNode(hasSetTextAction()).performTextReplacement("未提交的词")
-        compose.onNodeWithText("取消").performClick()
         compose.onNodeWithText("结果18").assertIsDisplayed()
         assertEquals(1, calls.get())
         restoration.emulateSavedInstanceStateRestore()

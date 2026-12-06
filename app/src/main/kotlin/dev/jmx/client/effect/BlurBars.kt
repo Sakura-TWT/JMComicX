@@ -10,7 +10,6 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.unit.dp
-import dev.jmx.client.effect.tabrow.JmxTabRow
 import top.yukonga.miuix.kmp.basic.FloatingNavigationBar
 import top.yukonga.miuix.kmp.basic.FloatingToolbarDefaults
 import top.yukonga.miuix.kmp.blur.BlendColorEntry
@@ -18,10 +17,12 @@ import top.yukonga.miuix.kmp.blur.BlurColors
 import top.yukonga.miuix.kmp.blur.BlurDefaults
 import top.yukonga.miuix.kmp.blur.LayerBackdrop
 import top.yukonga.miuix.kmp.blur.ProgressiveBlur
-import top.yukonga.miuix.kmp.blur.isRuntimeShaderSupported
+import top.yukonga.miuix.kmp.material.isRuntimeShaderSupported
 import top.yukonga.miuix.kmp.blur.progressiveTextureBlur
 import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
 import top.yukonga.miuix.kmp.blur.textureBlur
+import top.yukonga.miuix.kmp.glass.GlassNavigationBar
+import top.yukonga.miuix.kmp.glass.GlassNavigationItem
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /** 顶栏模糊样式：GAUSSIAN=高斯模糊，PROGRESSIVE=渐进模糊 */
@@ -40,19 +41,23 @@ enum class TopBarBlurStyle {
     }
 }
 
-/** 悬浮底栏样式：DEFAULT=MIUIX 官方磨砂悬浮栏，IOS_LIKE=iOS 液态玻璃悬浮栏 */
+/** 悬浮底栏样式：DEFAULT=MIUIX 官方磨砂悬浮栏，IOS_LIKE=iOS 液态玻璃悬浮栏，OS4=HyperOS 4 玻璃导航栏 */
 enum class FloatingNavBarStyle {
     DEFAULT,
-    IOS_LIKE;
+    IOS_LIKE,
+    OS4;
 
     fun label(): String = when (this) {
         DEFAULT -> "MIUIX"
         IOS_LIKE -> "iOS-like"
+        OS4 -> "OS4"
     }
 
     companion object {
         fun fromName(name: String?): FloatingNavBarStyle =
-            if (name == IOS_LIKE.name) IOS_LIKE else DEFAULT
+            if (name == IOS_LIKE.name) IOS_LIKE
+            else if (name == OS4.name) OS4
+            else DEFAULT
     }
 }
 
@@ -177,33 +182,26 @@ private fun floatingBarBlurColors(): BlurColors = BlurDefaults.blurColors(
 )
 
 /**
- * 顶栏分类/分组标签行。实现来自本仓库内 vendored 的 MIUIX TabRow
- * （[dev.jmx.client.effect.tabrow.JmxTabRow]），这里只负责放进顶栏 [BlurredBar]
- * 内部与标题连成同一片模糊区域，并给出顶栏专用的外边距。
+ * HyperOS 4 玻璃导航栏（miuix-glass，组件用法对齐 VNDBforAndroid）。
  *
- * @param selectionProgress 分页器的连续位置，例如
- *   `{ pagerState.currentPage + pagerState.currentPageOffsetFraction }`。
- *   传入后指示器实时跟手，手动滑动分页时标签不再滞后于内容。
- * @param badgedTabs 需要在右上角画红点的标签下标集合。
+ * 内容侧已由调用方用 `Modifier.layerBackdrop` 挂载采样层，这里把 backdrop 交给官方
+ * [GlassNavigationBar]，由它自己完成折射、边缘光与投影；backdrop 为 null
+ * （设备不支持 RuntimeShader）时官方组件自动退化为普通玻璃表面。
  */
 @Composable
-fun BlurTabRow(
-    tabs: List<String>,
+fun Os4GlassNavigationBar(
+    items: List<GlassNavigationItem>,
     selectedIndex: Int,
-    onTabSelected: (Int) -> Unit,
-    modifier: Modifier = Modifier,
-    selectionProgress: (() -> Float)? = null,
-    badgedTabs: Set<Int> = emptySet(),
+    backdrop: LayerBackdrop?,
+    onSelect: (Int) -> Unit,
+    trailingAction: (@Composable () -> Unit)? = null,
 ) {
-    if (tabs.isEmpty()) return
-    JmxTabRow(
-        tabs = tabs,
-        selectedTabIndex = selectedIndex,
-        onTabSelected = onTabSelected,
-        selectionProgress = selectionProgress,
-        badgedTabs = badgedTabs,
-        // 标签下面多留一段模糊余量：渐进模糊与遮罩都在顶栏底边衰减到 0，
-        // 留白把这段衰减尾巴挪到标签下方，标签自身仍处在有模糊、有遮罩的区间内。
-        modifier = modifier.padding(bottom = 14.dp),
+    GlassNavigationBar(
+        items = items,
+        selectedIndex = selectedIndex,
+        onSelect = onSelect,
+        backdrop = backdrop,
+        modifier = Modifier.padding(horizontal = 16.dp),
+        trailingAction = trailingAction,
     )
 }
