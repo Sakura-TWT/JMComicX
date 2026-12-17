@@ -82,8 +82,11 @@ internal class OfflineImageAdapter(private val downloader: Downloader) {
                 BitmapFactory.decodeFile(raw.path, bounds)
                 require(bounds.outWidth > 0 && bounds.outHeight > 0) { "图片格式损坏或无法解码" }
                 val pixels = bounds.outWidth.toLong() * bounds.outHeight
-                // 80 MiB of pixel storage max; never silently downsample the user's offline original.
-                if (pixels * (if (plan.requiresRestore) 8L else 4L) > MAX_BITMAP_BYTES) {
+                // 解码后的原图位图（ARGB_8888）是任何路径都绕不开的底：它放不下才真的没辙。
+                // 预算按堆上限的一半算（80–256 MiB），不再用固定 80 MiB 把整章卡死：
+                // 3000×3600 的混淆页 8 倍估值 82.4 MiB，旧判据连流式路径都直接拒绝。
+                val bitmapBudget = offlineBitmapBudgetBytes()
+                if (pixels * 4L > bitmapBudget) {
                     throw OfflineStorageException("单页图片超过离线处理内存预算，未降低画质；请稍后重试")
                 }
                 val source = BitmapFactory.decodeFile(raw.path, BitmapFactory.Options().apply {
@@ -101,6 +104,11 @@ internal class OfflineImageAdapter(private val downloader: Downloader) {
                         val moves = pipeline.restoreMoves(source.height, plan.segmentCount)
                         // Wide-gamut and transparent pages retain Android's color/alpha-aware path.
                         val streaming = !source.hasAlpha() && source.colorSpace?.isSrgb == true && source.width <= 65_536
+                        // 流式 PNG 逐行读 source，峰值只有这一张位图 + 行缓冲；
+                        // 只有真要再开一张同尺寸 output 的非流式路径才需要 8 倍预算。
+                        if (!streaming && pixels * 8L > bitmapBudget) {
+                            throw OfflineStorageException("单页图片超过离线处理内存预算，未降低画质；请稍后重试")
+                        }
                         if (streaming) {
                             FileOutputStream(output).use { stream ->
                                 BufferedOutputStream(stream, 64 * 1024).use { buffered ->
@@ -161,13 +169,24 @@ internal class OfflineImageAdapter(private val downloader: Downloader) {
 
     companion object {
         const val MAX_COMPRESSED_BYTES = 32L * 1024 * 1024
-        const val MAX_BITMAP_BYTES = 80L * 1024 * 1024
         private const val SPACE_CHECK_BYTES = 1024L * 1024
 
         /** Process-wide: the bitmap budget above is per page, so only one page may decode at a time. */
         private val decodeGate = Semaphore(1)
     }
 }
+
+private const val OFFLINE_BUDGET_MIB = 1024L * 1024L
+
+/**
+ * 离线还原的位图像素预算：堆上限的一半，夹在 80–256 MiB。
+ *
+ * 比旧的固定 80 MiB 更贴合设备：256 MiB 堆 → 128 MiB（单图 3000×3600 ≈ 41 MiB；
+ * 双图 ≈ 82 MiB 也放行），512 MiB 堆 → 256 MiB。低端 128 MiB 堆仍保持旧的 80 MiB 底线，
+ * 但流式路径只按单图算，41 MiB 不再是问题。
+ */
+internal fun offlineBitmapBudgetBytes(maxMemory: Long = Runtime.getRuntime().maxMemory()): Long =
+    (maxMemory / 2).coerceIn(80L * OFFLINE_BUDGET_MIB, 256L * OFFLINE_BUDGET_MIB)
 
 private fun kotlin.coroutines.CoroutineContext.isActiveForOffline(): Boolean =
     this[kotlinx.coroutines.Job]?.isActive != false
