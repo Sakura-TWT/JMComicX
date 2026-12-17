@@ -1977,14 +1977,22 @@ private class JmxScrambledDecoder(
                 val targetWidth = if (bounds.outWidth > 0 && requested in 1 until bounds.outWidth) requested else bounds.outWidth
                 val sample = readerScrambledSampleSize(bounds.outWidth, bounds.outHeight, targetWidth, plan.segmentCount)
                 val reservation = readerDecodeReservation(bounds.outWidth, bounds.outHeight, sample, bytes.size)
-                require(reservation <= ImageWorkBudgets.decodeMemory.capacity) { "图片过大，超过本机解码预算" }
+                val inPlaceReservation = readerInPlaceDecodeReservation(bounds.outWidth, bounds.outHeight, sample, bytes.size)
+                // 大页兜底：双位图放不进预算时改用原地行置换（峰值只有一张位图）。
+                // 连单张位图都放不下才真的无解——那才是「图片过大，超过本机解码预算」。
+                require(inPlaceReservation <= ImageWorkBudgets.decodeMemory.capacity) { "图片过大，超过本机解码预算" }
+                val restoreInPlace = reservation > ImageWorkBudgets.decodeMemory.capacity
                 val memoryStarted = System.nanoTime()
-                ImageWorkBudgets.decodeMemory.acquire(reservation).use {
+                ImageWorkBudgets.decodeMemory.acquire(if (restoreInPlace) inPlaceReservation else reservation).use {
                     metrics.stage("reader", LoadStage.IMAGE_ADMISSION, slotWait + System.nanoTime() - memoryStarted)
                     val cpuStarted = System.nanoTime()
                     withContext(ImageWorkBudgets.decodeDispatcher) {
                         currentCoroutineContext().ensureActive()
-                        val bitmap = decodeAndRestore(bytes, sample)
+                        val bitmap = if (restoreInPlace) {
+                            decodeAndRestoreInPlace(bytes, sample)
+                        } else {
+                            decodeAndRestore(bytes, sample)
+                        }
                         decoded = bitmap
                         currentCoroutineContext().ensureActive()
                         DecodeResult(bitmap.asImage(), isSampled = sample > 1)
@@ -2030,6 +2038,41 @@ private class JmxScrambledDecoder(
             throw failure
         } finally {
             if (!retainInput) input.recycle()
+        }
+    }
+
+    /**
+     * 单张位图的还原：解码后直接在原 Bitmap 上按行做段重排，不再分配第二份整图。
+     *
+     * 与 [decodeAndRestore] 输出逐像素一致的行映射（由 [readerRowPermutation] 给出），
+     * 但整图仍是**连续解一次**，不碰区域解码的色度接缝问题。
+     * 仅用于双位图估值超过进程预算的大页；需要可写的 Bitmap（inMutable）。
+     */
+    private fun decodeAndRestoreInPlace(bytes: ByteArray, sampleSize: Int): Bitmap {
+        val decodeOptions = BitmapFactory.Options().apply {
+            inSampleSize = sampleSize
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+            inMutable = true
+        }
+        val bitmap = requireNotNull(
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOptions),
+        ) { "图片解码失败" }
+        try {
+            val perm = readerRowPermutation(bitmap.height, plan.segmentCount, pipeline)
+            if (perm.withIndex().any { (target, source) -> target != source }) {
+                val width = bitmap.width
+                applyRowPermutationInPlace(
+                    height = bitmap.height,
+                    perm = perm,
+                    width = width,
+                    readRow = { row, dest -> bitmap.getPixels(dest, 0, width, 0, row, width, 1) },
+                    writeRow = { row, src -> bitmap.setPixels(src, 0, width, 0, row, width, 1) },
+                )
+            }
+            return bitmap
+        } catch (failure: Throwable) {
+            bitmap.recycle()
+            throw failure
         }
     }
 }
@@ -2087,6 +2130,67 @@ internal fun readerSegmentRects(
                 targetBottom = move.targetY + move.height,
             )
         }
+}
+
+/**
+ * 还原的行置换表：`perm[targetRow] = sourceRow`，与 [ImagePipeline.restoreMoves] 同源。
+ *
+ * 双位图路径用 [readerSegmentRects] + canvas 搬运；单图兜底路径用这张表原地换行。
+ * 两条路径读的都是同一份 moves，所以输出逐像素一致。
+ */
+internal fun readerRowPermutation(
+    height: Int,
+    segmentCount: Int,
+    pipeline: ImagePipeline = ImagePipeline(),
+): IntArray {
+    if (height <= 0) return IntArray(0)
+    val perm = IntArray(height) { it }
+    if (segmentCount <= 1) return perm
+    for (move in pipeline.restoreMoves(height, segmentCount)) {
+        if (move.height <= 0) continue
+        for (offset in 0 until move.height) {
+            perm[move.targetY + offset] = move.sourceY + offset
+        }
+    }
+    return perm
+}
+
+/**
+ * 原地应用行置换：每行只搬一次、写一次，只用两行缓冲，不分配第二份整图。
+ *
+ * 按置换的循环走：`start` 行的旧内容先存进 `held`，之后沿 `perm` 把下一行的旧内容
+ * 写进当前行，直到绕回 `start`，再把 `held` 写进环尾。[readRow]/[writeRow] 不得保留
+ * 传入的数组（同一缓冲会被复用）。要求 `perm` 是 0..height-1 的合法置换，否则抛错。
+ */
+internal inline fun applyRowPermutationInPlace(
+    height: Int,
+    perm: IntArray,
+    width: Int,
+    crossinline readRow: (row: Int, dest: IntArray) -> Unit,
+    crossinline writeRow: (row: Int, src: IntArray) -> Unit,
+) {
+    require(height >= 0 && perm.size == height && width > 0) { "行置换参数无效" }
+    val visited = BooleanArray(height)
+    val moving = IntArray(width)
+    val held = IntArray(width)
+    for (start in 0 until height) {
+        if (visited[start]) continue
+        var cur = start
+        readRow(cur, held)
+        while (true) {
+            visited[cur] = true
+            val next = perm[cur]
+            require(next in 0 until height) { "行置换越界" }
+            if (next == start) {
+                writeRow(cur, held)
+                break
+            }
+            require(!visited[next]) { "行置换不是合法的一一映射" }
+            readRow(next, moving)
+            writeRow(cur, moving)
+            cur = next
+        }
+    }
 }
 
 /**
